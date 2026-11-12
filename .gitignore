@@ -139,3 +139,6 @@ dmypy.json
 # Pyre type checker
 .pyre/
 .vscode/launch.json
+
+# Examples
+Examples/Alibaba/traces-mbench
