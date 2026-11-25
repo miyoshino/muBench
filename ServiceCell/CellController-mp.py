@@ -73,7 +73,6 @@ else:
 
 ########################### PROMETHEUS METRICS
 registry = CollectorRegistry()
-multiprocess.MultiProcessCollector(registry)
 
 CONTENT_TYPE_LATEST = str('text/plain; version=0.0.4; charset=utf-8')
 RESPONSE_SIZE = Summary('mub_response_size', 'Response size',
@@ -204,7 +203,11 @@ def start_worker():
 # Prometheus
 @app.route('/metrics')
 def metrics():
-    return Response(prometheus_client.generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
+    # Keep the scrape collector separate from the registry holding the metric
+    # objects; otherwise each worker's local samples are exported twice.
+    scrape_registry = CollectorRegistry()
+    multiprocess.MultiProcessCollector(scrape_registry)
+    return Response(prometheus_client.generate_latest(scrape_registry), mimetype=CONTENT_TYPE_LATEST)
 
 # Custom Gunicorn application: https://docs.gunicorn.org/en/stable/custom.html
 class HttpServer(gunicorn.app.base.BaseApplication):
