@@ -142,3 +142,6 @@ dmypy.json
 
 # Examples
 Examples/Alibaba/traces-mbench
+
+# NetBlocks
+/netblocks/build/
