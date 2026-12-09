@@ -21,8 +21,6 @@ from InternalServiceExecutor import run_internal_service
 import mub_pb2_grpc as pb2_grpc
 import mub_pb2 as pb2
 import grpc
-
-
 # Configuration of global variables
 
 jaeger_headers_list = [
@@ -297,6 +295,48 @@ if __name__ == '__main__':
         # Start the gRPC server
         grpc_thread = gRPCThread()
         grpc_thread.run()
+        # Flask HTTP REST server started for Prometheus metrics and for the entry point (s0) that anyway receives REST requests from API gateway
+        app.run(host='0.0.0.0', port=8080, threaded=True)
+    elif request_method == "netblocks":
+        # s1：NetBlocks を初期化 → connect → serve を別スレッドで動かす
+        #      handler の中で run_internal_service(...) を呼び、b"1" + 本文 を返す
+        # s0：（段階4で request_NetBlocks を足す）
+
+        # ① nb.py を読み込む。netblocks/ は ServiceCell/ の外にあるので、探す場所に足す
+        #    （コンテナでは NB_DIR でマウント先を指定する。なければ ../netblocks）
+        NB_DIR = os.environ.get("NB_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "netblocks"))
+        sys.path.append(NB_DIR)
+        from nb import NetBlocks
+
+        # ② 自分と相手の情報は環境変数で受け取る（ID・ZONE と同じやり方）
+        #    ID は 16進の文字列（例 "0xc0000202"）→ int(..., 16) で整数にする
+        nb_interface = os.environ.get("NB_INTERFACE", "eth0")
+        nb_my_id = int(os.environ["NB_MY_ID"], 16)
+        nb_my_app = int(os.environ["NB_MY_APP"])
+        nb_peer_id = int(os.environ["NB_PEER_ID"], 16)
+        nb_peer_app = int(os.environ["NB_PEER_APP"])
+
+        # NetBlocks を初期化し、相手との接続を作る
+        nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, nb_my_id)
+        conn = nb.connect(nb_peer_id, nb_peer_app, nb_my_app)
+        app.logger.info(f"NetBlocks ready: my_id={nb_my_id:#x} app={nb_my_app} peer={nb_peer_id:#x}:{nb_peer_app}")
+
+        # ③ 呼ばれる側（s1）だけ、要求を待つ serve を別スレッドで動かす
+        def handle(request):
+            """要求が届くたびに呼ばれる。内部処理の結果を b"1" + 本文 で返す。"""
+            try:
+                body = run_internal_service(globalDict['work_model'][ID]["internal_service"])
+                return b"1" + body.encode()      # 成功
+            except Exception as err:
+                app.logger.error(f"NetBlocks handle error: {err}")
+                return b"0"                      # 失敗
+
+        # s0 か s1 かは環境変数 NB_SERVE で決める（"1" なら呼ばれる側）
+        if os.environ.get("NB_SERVE", "0") == "1":
+            # daemon=True：Flask（本体）が終わると一緒に終わる
+            Thread(target=nb.serve, args=(conn, handle), daemon=True).start()
+            app.logger.info("NetBlocks serve thread started")
+
         # Flask HTTP REST server started for Prometheus metrics and for the entry point (s0) that anyway receives REST requests from API gateway
         app.run(host='0.0.0.0', port=8080, threaded=True)
     else:
