@@ -1,5 +1,5 @@
 """
-NetBlocks（libnb.so）を Python から使うための薄い包み。
+NetBlocks（libnb.so）を Python から使うためのwrapper。
 
 µBench からは次の2つだけを使う想定:
   s0（呼ぶ側）: reply = nb.call(conn, b"request")
