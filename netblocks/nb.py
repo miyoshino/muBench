@@ -1,21 +1,38 @@
 """
 NetBlocks（libnb.so）を Python から使うためのwrapper。
 
-µBench からは次の2つだけを使う想定:
-  s0（呼ぶ側）: reply = nb.call(conn, b"request")
-  s1（受ける側）: nb.serve(conn, handler)
+µBench からは次の2つを使う:
+  呼ぶ側  : reply = nb.call(conn, b"request")
+  呼ばれる側: nb.start_serving(handler)   （handler(要求の bytes) → 返事の bytes）
+同じプロセスで両方を使える（呼ばれている途中で、さらに下流を call できる）。
+
+仕組み:
+  届いたものは、先頭1バイトの印で振り分ける（_on_event）。
+    b"Q" + 中身 … 要求。要求の待ち行列に入れる → handler を実行し、b"R" + 返事 を送り返す
+    b"R" + 中身 … 返事。call() に渡す
+  受信を進める（poll する）のは「待っているスレッド自身」。
+    call() は返事を待つ間、自分で poll する。serve のスレッドは、要求がないとき poll する。
+  どのスレッドが poll しても同じ振り分けを通るので、handler の中で call() しても、その返事を受け取れる。
+  （受信専用のスレッドを置くと、スレッド間の受け渡しで1往復が約10倍遅くなったため、この形にした）
 
 ctypes の細かい設定（argtypes、in_dll、CFUNCTYPE）はこのファイルの中に閉じ込める。
 """
+import collections
 import ctypes
 import threading
 import time
 
 READ_READY = 1  # nb_runtime.h の QUEUE_EVENT_READ_READY
 MAX_MESSAGE = 1024  # 1回に受け取る最大バイト数
-# 1回に送れる最大バイト数 = 1フレーム（linux_runtime.c の MAX_FRAME 1024）- ヘッダ（metadata.h の PP_HEADER_SIZE 22）
+
+# メッセージの先頭に付ける印（1バイト）
+REQUEST = b"Q"
+REPLY = b"R"
+
+# 1回に送れる中身の最大バイト数
+#   = 1フレーム（linux_runtime.c の MAX_FRAME 1024）- ヘッダ（metadata.h の PP_HEADER_SIZE 22）- 印（1）
 # これを超えると C 側が exit(1) でプロセスごと終了するので、送る前に Python で止める
-MAX_PAYLOAD = 1024 - 22
+MAX_PAYLOAD = 1024 - 22 - 1
 
 # C のコールバックの型: void (*)(int event, nb__connection_t *conn)
 CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_void_p)
@@ -42,57 +59,89 @@ class NetBlocks:
         # C から呼ばれるコールバック。捨てられないよう self に持っておく
         self._callback = CALLBACK(self._on_event)
 
-        # 受信したデータの置き場所
-        # TODO: 受け取った bytes を入れておく変数を用意する（例: self.received = None）
-        self.received = None  # 受信したデータを入れる変数
+        # C の関数を同時に1つだけ呼ぶための鍵（C 側は複数スレッドから呼ばれることを想定していない）
+        self._c_lock = threading.Lock()
+        # call を同時に1つだけにするための鍵（返事に番号がなく、どの call への返事か区別できないため）
+        self._call_lock = threading.Lock()
 
-        # call を同時に1つだけにするための鍵（受け取り場所も C の送信バッファも1つしかないため）
-        self._lock = threading.Lock()
+        # 返事の置き場所（_on_event → call() へ渡す）
+        self._reply = None
 
+        # 届いた要求の待ち行列（_on_event → serve のスレッドへ渡す）。中身は (conn, 要求の bytes)
+        self._requests = collections.deque()
+        self._handler = None
+
+    # ---- 受信 ----
+
+    def _poll(self):
+        """受信を1回だけ進める（届いていれば、その中で _on_event が呼ばれる）。"""
+        with self._c_lock:
+            self.lib.nb__main_loop_step()
 
     def _on_event(self, event, conn):
-        """データが届いたときに C から呼ばれる。"""
+        """データが届いたときに C から呼ばれる。ここでは振り分けるだけ（送信や重い処理はしない）。"""
         if event != READ_READY:
             return
         buf = ctypes.create_string_buffer(MAX_MESSAGE)
         n = self.lib.nb__read(conn, buf, MAX_MESSAGE)
-        # TODO: buf.raw[:n] を、__init__ で用意した置き場所に保存する
-        self.received = buf.raw[:n]  # 受信したデータを保存
+        kind, body = buf.raw[:1], buf.raw[1:n]
+        if kind == REQUEST:
+            self._requests.append((conn, body))  # 要求 → serve のスレッドへ
+        elif kind == REPLY:
+            self._reply = body                   # 返事 → call() へ
+        # どちらでもないものは捨てる
 
-    def poll(self):
-        """受信処理を1回だけ進める（届いていれば _on_event が呼ばれる）。"""
-        self.lib.nb__main_loop_step()
+    # ---- 送信 ----
+
+    def _send(self, conn, message):
+        with self._c_lock:
+            self.lib.nb__send(conn, message, len(message))
 
     def connect(self, peer_id, peer_app, my_app):
-        """相手との接続を作って返す。"""
-        return self.lib.nb__establish(peer_id, peer_app, my_app, self._callback)
+        """相手との接続を作って返す。要求も返事も、この接続の上でやり取りする。"""
+        with self._c_lock:
+            return self.lib.nb__establish(peer_id, peer_app, my_app, self._callback)
 
     def call(self, conn, data, timeout=10):
-        """data を送り、返事の bytes を返す。timeout 秒以内に届かなければ None。（s0 用）
+        """data を要求として送り、返事の bytes を返す。timeout 秒以内に届かなければ None。
         data が MAX_PAYLOAD を超えるときは送らずに ValueError を出す。"""
         if len(data) > MAX_PAYLOAD:
             raise ValueError(f"message too large: {len(data)} > {MAX_PAYLOAD} bytes")
-        # 送ってから返事を受け取るまでを1組として、他のスレッドと重ならないようにする
-        # （with を抜けるとき、return でも例外でも鍵は必ず外れる）
-        with self._lock:
-            self.received = None                    # 1. 前回の返事を消す
-            self.lib.nb__send(conn, data, len(data))  # 2. 送る
-            deadline = time.time() + timeout
-            while self.received is None:            # 3. 返事が届くまで受信を進める
-                if time.time() > deadline:
-                    return None                     #    時間切れ
-                self.poll()
-            return self.received                    # 4. 届いた返事を返す
+        # 送ってから返事を受け取るまでを1組として、他のスレッドの call と重ならないようにする
+        with self._call_lock:
+            self._reply = None                       # 1. 前回の返事を消す
+            self._send(conn, REQUEST + data)         # 2. 印を付けて送る
+            deadline = time.monotonic() + timeout
+            while self._reply is None:               # 3. 返事が届くまで、自分で受信を進める
+                if time.monotonic() > deadline:      #    （途中で届いた要求は待ち行列に入る）
+                    return None                      #    時間切れ
+                self._poll()
+            return self._reply                       # 4. 届いた返事を返す
+
+    # ---- 呼ばれる側 ----
+
+    def start_serving(self, handler):
+        """要求が届くたびに handler(要求の bytes) を呼び、戻り値を返事として送り返すようにする。
+        すぐに戻る（受信と処理は別スレッドで行う）。"""
+        self._handler = handler
+        threading.Thread(target=self._serve_loop, daemon=True).start()
+
+    def _serve_loop(self):
+        """serve のスレッド：要求がなければ受信を進め、あれば1つ取り出して handler を実行し、返事を送る。"""
+        while True:
+            if not self._requests:
+                self._poll()                   # 要求がない → 受信を進める
+                continue
+            conn, body = self._requests.popleft()
+            try:
+                reply = self._handler(body)    # µBench の処理（中で call() してもよい）
+            except Exception:
+                reply = b"0"                   # 処理が失敗したら「失敗」を返す
+            if len(reply) > MAX_PAYLOAD:
+                reply = b"0"                   # 大きすぎる返事は送れないので「失敗」を返す
+            self._send(conn, REPLY + reply)    # 要求が届いた接続に返す
 
     def serve(self, conn, handler):
-        """届いた要求を handler(bytes) で処理し、戻り値を送り返す。ずっと繰り返す。（s1 用）"""
-        while True:
-            self.poll()                         # 受信を進める
-            if self.received is None:
-                continue                        # まだ何も届いていない
-            request = self.received
-            self.received = None                # 次の要求のために空にする
-            reply = handler(request)            # µBench の処理（今は任意の関数）
-            if len(reply) > MAX_PAYLOAD:
-                reply = b"0"                    # 大きすぎる返事は送れないので「失敗」を返す
-            self.lib.nb__send(conn, reply, len(reply))  # 返事を送る
+        """（前の版との互換用）start_serving して、そのまま待ち続ける。conn は使わない。"""
+        self.start_serving(handler)
+        threading.Event().wait()

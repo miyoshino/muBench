@@ -345,8 +345,8 @@ if __name__ == '__main__':
 
         # s0 か s1 かは環境変数 NB_SERVE で決める（"1" なら呼ばれる側）
         if os.environ.get("NB_SERVE", "0") == "1":
-            # daemon=True：Flask（本体）が終わると一緒に終わる
-            Thread(target=nb.serve, args=(conn, handle), daemon=True).start()
+            # 要求が届くたびに handle を呼ぶようにする（処理は nb.py の中の別スレッドで行われる）
+            nb.start_serving(handle)
             app.logger.info("NetBlocks serve thread started")
         else:
             # 呼ぶ側（s0）：下流の呼び出しを NetBlocks にする
