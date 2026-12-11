@@ -27,14 +27,16 @@ def init_gRPC(my_service_graph, workmodel, server_port, app):
     global service_stub, request_function
     request_function = request_gRPC
 
-    for group in my_service_graph:
-        for service in group["services"]:
-            host = f'{workmodel[service]["url"]}'
-            # instantiate a channel
-            channel = grpc.insecure_channel(
-                '{}:{}'.format(host, server_port))
-            # bind the client and the server
-            service_stub[service] = pb2_grpc.MicroServiceStub(channel)
+    # [gRPC 修正] 元は workmodel の external_services に載った相手とだけ接続していた。
+    # トレースで動かすと呼ぶ相手が毎回変わる（Alibaba の service_graph は external_services が空）ので、
+    # workmodel の全サービスと接続しておく（NetBlocks 版と同じ）
+    for service in workmodel:
+        host = f'{workmodel[service]["url"]}'
+        # instantiate a channel
+        channel = grpc.insecure_channel(
+            '{}:{}'.format(host, server_port))
+        # bind the client and the server
+        service_stub[service] = pb2_grpc.MicroServiceStub(channel)
 
 def init_NetBlocks(nb, conns, app):
     app.logger.info("Init NetBlocks function")
@@ -75,9 +77,14 @@ def request_REST(service,id,work_model,s,trace,query_string, app, jaeger_context
         return r
 
 def request_gRPC(service,id,work_model,s,trace,query_string,app, trace_context=None):
-    message = pb2.Message(message=f"Hello service: {service}")
-    # app.logger.info(f'{message}')
-    response = service_stub[service].GetMicroServiceResponse(message)
+    # [gRPC 修正] トレースがあれば、相手から先の呼び出しの木を JSON で送る（request_REST の POST と同じ中身）。
+    # .proto の Message は文字列の欄（message）が1つだけなので、そこに入れる
+    if len(trace) > 0:
+        text = json.dumps({service: trace[id][service]})
+    else:
+        text = f"Hello service: {service}"
+    service_no_escape = service.split("__")[0]   # "s9__13601" → "s9"
+    response = service_stub[service_no_escape].GetMicroServiceResponse(pb2.Message(message=text))
     return response
 
 class NetBlocksResponse:

@@ -3,8 +3,8 @@
 #
 # 作り方（muBench/ で実行。最後の "." = muBench/ がビルドの材料置き場）:
 #   make -C netblocks                                     # 先に libnb.so を作る
-#   docker build -f netblocks/Dockerfile -t mubench-nb:v4 .
-#   docker save mubench-nb:v4 | microk8s ctr image import -   # MicroK8s に取り込む（sudo が必要な場合あり）
+#   docker build -f netblocks/Dockerfile -t mubench-nb:v5 .
+#   docker save mubench-nb:v5 | microk8s ctr image import -   # MicroK8s に取り込む（sudo が必要な場合あり）
 FROM mubench-rest:phase03-metrics-v1
 
 # µBench 本体：NetBlocks の分岐を足した2ファイルで上書きする

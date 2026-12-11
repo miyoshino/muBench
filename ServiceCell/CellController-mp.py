@@ -234,10 +234,27 @@ class gRPCThread(Thread, pb2_grpc.MicroServiceServicer):
     def GetMicroServiceResponse(self, req, context):
         try:
             start_request_processing = time.time()
-            app.logger.info.info('Request Received')
+            app.logger.info('Request Received')   # [gRPC 修正] 元は app.logger.info.info で、毎回エラーになっていた
             message = req.message
             remote_address = context.peer().split(":")[1]
             app.logger.info(f'I am service: {ID} and I received this message: --> "{message}"')
+
+            # [gRPC 修正] トレースが届いたら読む（JSON でなければ、トレースなしとして workmodel の通りに動く）
+            #  start_worker（HTTP の入口）・NetBlocks 版の handle と同じ処理
+            my_work_model = globalDict['work_model'][ID]
+            try:
+                trace = json.loads(message)
+            except ValueError:
+                trace = dict()
+            if len(trace) > 0:
+                assert len(trace.keys()) == 1, 'bad trace format'
+                assert ID == list(trace)[0].split(traceEscapeString)[0], "bad trace format, ID"
+                trace[ID] = trace[list(trace)[0]]
+                my_service_graph = [{'seq_len': len(group), 'services': list(group.keys())} for group in trace[ID]]
+                my_trace = trace[ID]
+            else:
+                my_service_graph = my_work_model['external_services']
+                my_trace = dict()
 
             # Execute the internal service
             app.logger.info("*************** INTERNAL SERVICE STARTED ***************")
@@ -253,7 +270,8 @@ class gRPCThread(Thread, pb2_grpc.MicroServiceServicer):
             app.logger.info("*************** EXTERNAL SERVICES STARTED ***************")
             start_external_request_processing = time.time()
             if len(my_service_graph) > 0:
-                service_error_dict = run_external_service(my_service_graph, globalDict['work_model'])
+                # [gRPC 修正] 元は引数が足りず（query_string と trace がない）、エラーになっていた
+                service_error_dict = run_external_service(my_service_graph, globalDict['work_model'], "", my_trace, app)
                 if len(service_error_dict):
                     app.logger.error(service_error_dict)
                     app.logger.error("Error in request external services")
@@ -268,7 +286,7 @@ class gRPCThread(Thread, pb2_grpc.MicroServiceServicer):
                 (time.time() - start_request_processing)*1000)
             return pb2.MessageResponse(**result)
         except Exception as err:
-            app.logger.error("Error: in GetMicroServiceResponse,", err)
+            app.logger.error(f"Error: in GetMicroServiceResponse, {err}")
             result = {'text': f"Error: in GetMicroServiceResponse, {str(err)}", 'status_code': False}
             return pb2.MessageResponse(**result)
 

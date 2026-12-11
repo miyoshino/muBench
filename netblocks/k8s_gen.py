@@ -1,5 +1,5 @@
 """
-アプリのサービス一覧から、Kubernetes の YAML を作る（NetBlocks 版と REST 版の両方）。
+アプリのサービス一覧から、Kubernetes の YAML を作る（NetBlocks 版・REST 版・gRPC 版）。
 
 使い方（muBench/ で実行）:
   python3 netblocks/k8s_gen.py Examples/Alibaba/traces-mbench/seq/app5/service_graph.json app5
@@ -155,8 +155,10 @@ spec:
 """
 
 
-def service(name, namespace, node_port=None, service_name=None):
-    """Kubernetes の Service。node_port があれば外から入れる入口（NodePort）にする。"""
+def service(name, namespace, node_port=None, service_name=None, grpc=False):
+    """Kubernetes の Service。node_port があれば外から入れる入口（NodePort）にする。
+    grpc=True なら、gRPC のポート（µBench の 51313）も開ける（gRPC 版は url:51313 で相手を呼ぶ）。"""
+    grpc_port = "    - {name: grpc, port: 51313, targetPort: 51313}\n" if grpc else ""
     if node_port:
         return f"""apiVersion: v1
 kind: Service
@@ -168,7 +170,7 @@ spec:
   selector: {{app: {name}}}
   ports:
     - {{name: http, port: 80, targetPort: 8080, nodePort: {node_port}}}
-"""
+{grpc_port}"""
     return f"""apiVersion: v1
 kind: Service
 metadata:
@@ -178,7 +180,7 @@ spec:
   selector: {{app: {name}}}
   ports:
     - {{name: http, port: 80, targetPort: 8080}}
-"""
+{grpc_port}"""
 
 
 def configmaps(namespace, workmodel, loader_source):
@@ -203,10 +205,12 @@ data:
 
 
 def generate(graph, mode, namespace, node_port, image, response_bytes, node, master):
-    """1つのモード（nb / rest）分の YAML を、--- でつないだ1つの文字列にして返す。"""
+    """1つのモード（nb / rest / grpc）分の YAML を、--- でつないだ1つの文字列にして返す。"""
     nb = (mode == "nb")
+    grpc = (mode == "grpc")
     loader = open(os.path.join(HERE, "..", "CustomFunctions", "FixedLoader.py")).read()
-    workmodel = make_workmodel(graph, "netblocks" if nb else "rest", response_bytes)
+    request_method = {"nb": "netblocks", "rest": "rest", "grpc": "grpc"}[mode]
+    workmodel = make_workmodel(graph, request_method, response_bytes)
     parts = [f"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {namespace}\n",
              configmaps(namespace, workmodel, loader)]
     if nb:
@@ -218,9 +222,9 @@ def generate(graph, mode, namespace, node_port, image, response_bytes, node, mas
             if name == ENTRY:                                   # 入口（名前は Headless Service と分ける）
                 parts.append(service(name, namespace, node_port, service_name=f"{name}-entry"))
         elif name == ENTRY:
-            parts.append(service(name, namespace, node_port))   # 入口
+            parts.append(service(name, namespace, node_port, grpc=grpc))   # 入口
         else:
-            parts.append(service(name, namespace))              # REST 版は名前で呼ぶので Service が要る
+            parts.append(service(name, namespace, grpc=grpc))   # REST・gRPC 版は名前で呼ぶので Service が要る
     return "---\n".join(parts)
 
 
@@ -256,9 +260,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("graph", help="service_graph.json または workmodel.json")
     parser.add_argument("name", help="出力の名前（namespace とフォルダ名に使う。例 app5）")
-    parser.add_argument("--image", default="docker.io/library/mubench-nb:v4")
+    parser.add_argument("--image", default="docker.io/library/mubench-nb:v5")
     parser.add_argument("--nb-port", type=int, default=31120, help="NetBlocks 版の入口の NodePort")
     parser.add_argument("--rest-port", type=int, default=31121, help="REST 版の入口の NodePort")
+    parser.add_argument("--grpc-port", type=int, default=31122, help="gRPC 版の入口の NodePort")
     parser.add_argument("--response-bytes", type=int, default=500, help="fixed_loader の応答の大きさ")
     parser.add_argument("--traces", nargs="+", help="このトレースで呼ばれるサービスだけを置く（ファイルを並べる）")
     parser.add_argument("--node", default="kobaslaptop", help="Pod を置く Kubernetes のノード名")
@@ -273,7 +278,7 @@ def main():
         graph = {name: entry for name, entry in graph.items() if name in used}
         copy_traces(args.traces, out_dir)
         print(f"{len(args.traces)} traces -> services {list(graph)}")
-    for mode, port in (("nb", args.nb_port), ("rest", args.rest_port)):
+    for mode, port in (("nb", args.nb_port), ("rest", args.rest_port), ("grpc", args.grpc_port)):
         path = os.path.join(out_dir, f"{mode}.yaml")
         with open(path, "w") as f:
             f.write(generate(graph, mode, f"mub-{mode}-{args.name}", port, args.image, args.response_bytes,
