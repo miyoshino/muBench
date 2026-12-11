@@ -86,8 +86,15 @@ class NetBlocksResponse:
         self.text = text                 # 本文（str）
 
 def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trace_context=None):
-    # 要求の中身は s1 が見ないので、サービス名を送る
-    reply = nb_client.call(nb_conn, service.encode(), timeout=3)
+    if len(trace) > 0:
+        # トレースあり：相手から先の呼び出しの木を JSON で送る（request_REST の POST と同じ中身）
+        json_dict = dict()
+        json_dict[service] = trace[id][service]
+        payload = json.dumps(json_dict).encode()   # 文字列 → bytes
+    else:
+        # トレースなし：相手は中身を見ないので、サービス名だけ送る
+        payload = service.encode()
+    reply = nb_client.call(nb_conn, payload, timeout=3)
     if reply is None:                    # 時間切れ
         app.logger.error("Error in request external service %s -- NetBlocks timeout" % service)
         return NetBlocksResponse(False, "")

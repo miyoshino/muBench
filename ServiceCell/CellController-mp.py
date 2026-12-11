@@ -322,9 +322,21 @@ if __name__ == '__main__':
         app.logger.info(f"NetBlocks ready: my_id={nb_my_id:#x} app={nb_my_app} peer={nb_peer_id:#x}:{nb_peer_app}")
 
         # ③ 呼ばれる側（s1）だけ、要求を待つ serve を別スレッドで動かす
-        def handle(request):
-            """要求が届くたびに呼ばれる。内部処理の結果を b"1" + 本文 で返す。"""
+        def handle(message):
+            """要求が届くたびに呼ばれる。内部処理の結果を b"1" + 本文 で返す。
+            message はトレースの JSON（bytes）か、トレースなしならサービス名（b"s1"）。"""
             try:
+                # トレースが届いたら読む（JSON でなければ、トレースなしとして扱う）
+                try:
+                    trace = json.loads(message.decode())   # bytes → 文字列 → 辞書
+                except ValueError:
+                    trace = dict()
+                if len(trace) > 0:
+                    # start_worker と同じ確認
+                    assert len(trace.keys()) == 1, 'bad trace format'
+                    assert ID == list(trace)[0].split(traceEscapeString)[0], "bad trace format, ID"
+                    app.logger.error(f"NetBlocks trace received: {trace}")
+
                 body = run_internal_service(globalDict['work_model'][ID]["internal_service"])
                 return b"1" + body.encode()      # 成功
             except Exception as err:
