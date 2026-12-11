@@ -1,7 +1,0 @@
-# 比較用の REST 版。NetBlocks 版（../k8s/）と同じイメージ・同じ内部処理（fixed_loader 500 B）で、
-# 違いは request_method が "rest" であることだけ（サービス間は HTTP/TCP/IP）。
-# 元の REST 版（mub-rest-baseline、loader で CPU 負荷あり）は残したまま、別の namespace に置く。
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: mub-rest

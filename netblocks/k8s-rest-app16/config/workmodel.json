@@ -1,8 +1,0 @@
-{
-  "s0": {"external_services": [{"seq_len": 1, "services": ["s9"]}],
-         "internal_service": {"fixed_loader": {"response_bytes": 500}},
-         "request_method": "rest", "url": "s0", "path": "/api/v1"},
-  "s9": {"external_services": [],
-         "internal_service": {"fixed_loader": {"response_bytes": 500}},
-         "request_method": "rest", "url": "s9", "path": "/api/v1"}
-}

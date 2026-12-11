@@ -1,8 +1,0 @@
-# [app16 用] k8s/ の写し（s1 → s9、namespace mub-nb-app16、入口 31117）。Alibaba トレース app16（s0 → s9 の1段）用。
-# 注意: mub-nb（s0→s1）と同じ MAC を使うので、同時に動かさないこと（片方の Deployment を消してから apply する）。
-# µBench の NetBlocks 版を置く namespace。REST 版（mub-rest-baseline）と名前がぶつからないよう分ける。
-# まとめて消すとき: microk8s kubectl delete namespace mub-nb-app16
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: mub-nb-app16

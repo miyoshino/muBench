@@ -1,0 +1,208 @@
+"""
+アプリのサービス一覧から、Kubernetes の YAML を作る（NetBlocks 版と REST 版の両方）。
+
+使い方（muBench/ で実行）:
+  python3 netblocks/k8s_gen.py Examples/Alibaba/traces-mbench/seq/app5/service_graph.json app5
+  → netblocks/build/k8s/app5/nb.yaml   （namespace mub-nb-app5、入口 31120）
+     netblocks/build/k8s/app5/rest.yaml （namespace mub-rest-app5、入口 31121）
+  microk8s kubectl apply -f netblocks/build/k8s/app5/nb.yaml
+
+入力は service_graph.json（Alibaba）でも workmodel.json でもよい（キーがサービス名で、
+"external_services" があれば使う）。内部処理は全サービス fixed_loader に置き換える。
+
+注意: NetBlocks 版はどのアプリでも同じ規則で MAC を決める（nb.py の service_mac）。
+      s0 の MAC はどのアプリでも同じになるので、NetBlocks 版は同時に1つのアプリだけ動かすこと。
+"""
+import argparse
+import json
+import os
+
+from nb import service_id, service_mac   # MAC の規則は nb.py の1か所だけに置く
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ENTRY = "s0"   # 入口（HTTP で受けるサービス）。µBench・Alibaba では s0
+
+
+def indent(text, spaces):
+    """複数行の文字列を、YAML のブロック（|）に入れられるよう字下げする。"""
+    return "\n".join(" " * spaces + line if line else "" for line in text.splitlines())
+
+
+def make_workmodel(graph, request_method, response_bytes):
+    """サービス一覧 → µBench の workmodel（内部処理は fixed_loader）。"""
+    workmodel = {}
+    for name, entry in graph.items():
+        workmodel[name] = {
+            "external_services": entry.get("external_services", []),
+            "internal_service": {"fixed_loader": {"response_bytes": response_bytes}},
+            "request_method": request_method,
+            "url": name,          # REST 版はこの名前の Kubernetes Service を呼ぶ
+            "path": "/api/v1",
+        }
+    return workmodel
+
+
+def deployment(name, namespace, image, nb):
+    """1サービス分の Deployment。nb=True なら NetBlocks 用の部分（net1・NET_RAW・環境変数）を足す。"""
+    annotations = '        prometheus.io/scrape: "true"\n        prometheus.io/port: "8080"\n'
+    env = (f"            - {{name: APP, value: {name}}}\n"
+           f"            - {{name: ZONE, value: default}}\n"
+           f"            - {{name: K8S_APP, value: {name}}}\n"
+           f'            - {{name: PN, value: "1"}}\n'
+           f'            - {{name: TN, value: "1"}}\n')
+    security = ""
+    if nb:
+        annotations += f"        k8s.v1.cni.cncf.io/networks: '[{{\"name\":\"{name}-net\",\"interface\":\"net1\"}}]'\n"
+        env += "            - {name: NB_INTERFACE, value: net1}\n"
+        if name != ENTRY:
+            env += '            - {name: NB_SERVE, value: "1"}\n'   # 入口以外は呼ばれる側にもなる
+        security = "          securityContext:\n            capabilities:\n              add: [NET_RAW]\n"
+    return f"""apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {name}
+  namespace: {namespace}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{app: {name}}}
+  template:
+    metadata:
+      labels: {{app: {name}}}
+      annotations:
+{annotations}    spec:
+      nodeSelector:
+        kubernetes.io/hostname: kobaslaptop
+      containers:
+        - name: {name}
+          image: {image}
+          imagePullPolicy: Never
+          env:
+{env}          ports:
+            - {{name: http, containerPort: 8080}}
+{security}          startupProbe:
+            httpGet: {{path: /metrics, port: 8080}}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket: {{port: 8080}}
+            periodSeconds: 3
+          resources:
+            requests: {{cpu: 100m, memory: 128Mi}}
+            limits: {{cpu: "1", memory: 512Mi}}
+          volumeMounts:
+            - {{name: workmodel, mountPath: /app/MSConfig}}
+            - {{name: functions, mountPath: /app/MSConfig/InternalServiceFunctions}}
+      volumes:
+        - name: workmodel
+          configMap: {{name: workmodel}}
+        - name: functions
+          configMap: {{name: internal-services}}
+"""
+
+
+def nad(name, namespace):
+    """NetBlocks 版：net1（macvlan）の設定。MAC は nb.py の規則で決める。"""
+    mac = service_mac(service_id(name))
+    return f"""apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: {name}-net
+  namespace: {namespace}
+spec:
+  config: |
+    {{"cniVersion": "0.3.1", "name": "{name}-net", "plugins": [
+      {{"type": "macvlan", "master": "eth0", "mode": "bridge", "ipam": {{}}}},
+      {{"type": "tuning", "mac": "{mac}"}}]}}
+"""
+
+
+def service(name, namespace, node_port=None):
+    """Kubernetes の Service。node_port があれば外から入れる入口（NodePort）にする。"""
+    if node_port:
+        return f"""apiVersion: v1
+kind: Service
+metadata:
+  name: {name}
+  namespace: {namespace}
+spec:
+  type: NodePort
+  selector: {{app: {name}}}
+  ports:
+    - {{name: http, port: 80, targetPort: 8080, nodePort: {node_port}}}
+"""
+    return f"""apiVersion: v1
+kind: Service
+metadata:
+  name: {name}
+  namespace: {namespace}
+spec:
+  selector: {{app: {name}}}
+  ports:
+    - {{name: http, port: 80, targetPort: 8080}}
+"""
+
+
+def configmaps(namespace, workmodel, loader_source):
+    return f"""apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workmodel
+  namespace: {namespace}
+data:
+  workmodel.json: |
+{indent(json.dumps(workmodel, indent=2), 4)}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: internal-services
+  namespace: {namespace}
+data:
+  FixedLoader.py: |
+{indent(loader_source, 4)}
+"""
+
+
+def generate(graph, mode, namespace, node_port, image, response_bytes):
+    """1つのモード（nb / rest）分の YAML を、--- でつないだ1つの文字列にして返す。"""
+    nb = (mode == "nb")
+    loader = open(os.path.join(HERE, "..", "CustomFunctions", "FixedLoader.py")).read()
+    workmodel = make_workmodel(graph, "netblocks" if nb else "rest", response_bytes)
+    parts = [f"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {namespace}\n",
+             configmaps(namespace, workmodel, loader)]
+    for name in graph:
+        if nb:
+            parts.append(nad(name, namespace))
+        parts.append(deployment(name, namespace, image, nb))
+        if name == ENTRY:
+            parts.append(service(name, namespace, node_port))   # 入口
+        elif not nb:
+            parts.append(service(name, namespace))              # REST 版は名前で呼ぶので Service が要る
+    return "---\n".join(parts)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("graph", help="service_graph.json または workmodel.json")
+    parser.add_argument("name", help="出力の名前（namespace とフォルダ名に使う。例 app5）")
+    parser.add_argument("--image", default="docker.io/library/mubench-nb:v2")
+    parser.add_argument("--nb-port", type=int, default=31120, help="NetBlocks 版の入口の NodePort")
+    parser.add_argument("--rest-port", type=int, default=31121, help="REST 版の入口の NodePort")
+    parser.add_argument("--response-bytes", type=int, default=500, help="fixed_loader の応答の大きさ")
+    args = parser.parse_args()
+
+    graph = json.load(open(args.graph))
+    out_dir = os.path.join(HERE, "build", "k8s", args.name)
+    os.makedirs(out_dir, exist_ok=True)
+    for mode, port in (("nb", args.nb_port), ("rest", args.rest_port)):
+        path = os.path.join(out_dir, f"{mode}.yaml")
+        with open(path, "w") as f:
+            f.write(generate(graph, mode, f"mub-{mode}-{args.name}", port, args.image, args.response_bytes))
+        print(f"wrote {path}  ({len(graph)} services, namespace mub-{mode}-{args.name}, entry :{port})")
+
+
+if __name__ == "__main__":
+    main()
