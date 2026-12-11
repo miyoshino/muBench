@@ -43,11 +43,14 @@ void nb__add_route(unsigned int global_id, const unsigned char *mac)
 }
 
 /* リンク時の --wrap で、NetBlocks からの呼び出しをこの関数に向ける。
- * 32bit の ID を受け取り、表に登録された 48bit の MAC を返す。 */
+ * 32bit の ID を受け取り、48bit の MAC を返す。
+ *   1. nb__add_route で登録されていれば、その MAC（テスト用に、決まった MAC を使いたいとき）
+ *   2. なければ、ID から計算した MAC：02:00 ＋ ID の4バイト（nb.py の id_mac と同じ規則）
+ * 2 があるので、RPC モジュールが知らない相手からの要求を受け付けたときも、相手の MAC がわかる。 */
 unsigned long long __wrap_nb__routing_table_lookup_from_global(
     unsigned int global_id, void *entries, int entry_count)
 {
-    /* NetBlocks 本体の表（routing を OFF にしているので空）は使わない */
+    /* NetBlocks 本体の表は使わない */
     (void)entries;
     (void)entry_count;
 
@@ -56,6 +59,17 @@ unsigned long long __wrap_nb__routing_table_lookup_from_global(
             return route_macs[i];
         }
     }
-    fprintf(stderr, "Unknown host ID: 0x%08x (not registered with nb__add_route)\n", global_id);
-    exit(1);
+
+    /* ID 0 は「相手を指定しない」（待ち受けの接続）。NetBlocks は相手の MAC が 0 かどうかで見分けるので、0 を返す */
+    if (global_id == 0) {
+        return 0;
+    }
+
+    /* 例: ID 0x0A01FBB2 → 02:00:0a:01:fb:b2 */
+    unsigned char mac[6] = {0x02, 0x00,
+                            (global_id >> 24) & 0xff, (global_id >> 16) & 0xff,
+                            (global_id >> 8) & 0xff, global_id & 0xff};
+    unsigned long long mac_id = 0;
+    memcpy(&mac_id, mac, 6);   /* 生成コードが MAC の6バイトを同じ順序で書き出せるよう、そのまま詰める */
+    return mac_id;
 }

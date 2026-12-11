@@ -112,12 +112,14 @@ def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trac
     except ValueError as err:            # 大きすぎて送れない（nb.py の MAX_PAYLOAD）
         app.logger.error("Error in request external service %s -- %s" % (service, err))
         return NetBlocksResponse(False, "")
+    except RuntimeError as err:          # 接続の要求の枠が全部使用中（nb.py の RPC_BUSY）
+        app.logger.error("Error in request external service %s -- %s" % (service, err))
+        return NetBlocksResponse(False, "")
     if reply is None:                    # 時間切れ
         app.logger.error("Error in request external service %s -- NetBlocks timeout" % service)
         return NetBlocksResponse(False, "")
-    if reply[:1] == b"1":                # 先頭1バイトが成功の印
-        return NetBlocksResponse(True, reply[1:].decode())   # 2バイト目からが本文
-    return NetBlocksResponse(False, "")  # s1 が b"0" を返した
+    ok, body = reply                     # 成功・失敗は RPC のヘッダで届く（呼ばれた側の handle が例外なら失敗）
+    return NetBlocksResponse(ok, body.decode() if ok else "")
 
 
 def external_service(group,id,work_model,trace,query_string, app, trace_context):

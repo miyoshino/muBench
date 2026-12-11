@@ -346,9 +346,8 @@ if __name__ == '__main__':
         nb_interface = os.environ.get("NB_INTERFACE", "eth0")
         nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, ip_id(my_ip), routes)
 
-        # 自分以外の全 Pod と接続しておく（NetBlocks は、接続表にない相手から届いたフレームを捨てる。
-        # 呼んでくる相手も、返事を返す相手も、受け取るには表に載っている必要がある）
-        # 呼ぶときは、サービスごとに最初の Pod を使う（レプリカが1つなら、その Pod）
+        # 呼ぶ相手（workmodel の自分以外の全サービス）と接続しておく。呼ぶときは、サービスごとに最初の Pod を使う。
+        # 呼んでくる相手とは接続しなくてよい（RPC モジュールの待ち受けが、知らない相手の要求も受け付ける）
         conns = {}
         for name, ips in peer_ips.items():
             pod_conns = [nb.connect(ip_id(ip), APP_ID, APP_ID) for ip in ips]
@@ -360,7 +359,8 @@ if __name__ == '__main__':
 
         # ③ 呼ばれたときの処理。start_worker（HTTP の入口）と同じ流れを NetBlocks 用にしたもの
         def handle(message):
-            """要求が届くたびに呼ばれる。内部処理 → 下流の呼び出し → b"1" + 本文 を返す。
+            """要求が届くたびに呼ばれる。内部処理 → 下流の呼び出し → 本文（bytes）を返す。
+            失敗したら例外を出す（nb.py が RPC のエラーとして呼び出し元に返す）。
             message はトレースの JSON（bytes）か、トレースなしならサービス名（b"s1"）。"""
             try:
                 my_work_model = globalDict['work_model'][ID]
@@ -387,12 +387,11 @@ if __name__ == '__main__':
                 if len(my_service_graph) > 0:
                     service_error_dict = run_external_service(my_service_graph, globalDict['work_model'], "", my_trace, app)
                     if len(service_error_dict):
-                        app.logger.error(f"NetBlocks handle: error in external services {service_error_dict}")
-                        return b"0"
-                return b"1" + body.encode()      # 成功
+                        raise RuntimeError(f"error in external services {service_error_dict}")
+                return body.encode()             # 成功：本文だけ返す（成功・失敗は RPC のヘッダで伝わる）
             except Exception as err:
                 app.logger.error(f"NetBlocks handle error: {err}")
-                return b"0"                      # 失敗
+                raise                            # 失敗：nb.py が RPC のエラーを返す
 
         # 呼ばれる側だけ要求を受け付ける（入口の s0 は HTTP で受けるので不要。受け付けると CPU を使い続けるため）
         if os.environ.get("NB_SERVE", "0") == "1":

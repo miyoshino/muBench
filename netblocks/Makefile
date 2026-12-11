@@ -15,7 +15,7 @@
 
 NETBLOCKS := $(abspath ../net-blocks)
 BUILD     := $(abspath build)
-SCHEDULE  ?= udp-oe
+SCHEDULE  ?= rpc-oe
 GEN_DIR   := $(BUILD)/schedules/$(SCHEDULE)
 JOBS      ?= $(shell nproc)
 
