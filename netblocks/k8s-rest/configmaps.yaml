@@ -1,5 +1,5 @@
-# µBench が読む設定。workmodel は ./workmodel.json（request_method が "rest"）、関数は CustomFunctions/FixedLoader.py。
-# 作り直し方は ../k8s/configmaps.yaml と同じ（namespace を mub-rest、workmodel を netblocks/k8s-rest/workmodel.json にする）。
+# µBench が読む設定。workmodel は ./config/workmodel.json（request_method が "rest"）、関数は CustomFunctions/FixedLoader.py。
+# 作り直し方は ../k8s/configmaps.yaml と同じ（namespace を mub-rest、workmodel を netblocks/k8s-rest/config/workmodel.json にする）。
 apiVersion: v1
 data:
   workmodel.json: |
