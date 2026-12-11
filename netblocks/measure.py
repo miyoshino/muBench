@@ -1,0 +1,80 @@
+"""
+E2E の時間を測る（並行数1）。s0 にトレースを1件ずつ送り、応答までの時間を記録する。
+
+使い方（muBench/ で実行）:
+  python3 netblocks/measure.py <入口のURL> <トレースのフォルダ> <繰り返し回数> <出力のCSV>
+  例: python3 netblocks/measure.py http://172.31.21.3:31120/api/v1 \
+          Examples/Alibaba/traces-mbench/seq/app29 100 ../results/mubench/20261212/nb-app29.csv
+
+自分を呼ぶ部分のあるトレースは除く（今は NetBlocks 版も REST 版も対応していないため）。
+NetBlocks 版と REST 版は、同じ引数で片方ずつ測ること（送る順番も同じになる）。
+"""
+import csv
+import glob
+import json
+import os
+import sys
+import time
+
+import requests
+
+WARMUP = 10  # 最初に送って捨てる件数（接続の準備などの影響を除く）
+
+
+def has_self(node, parent):
+    """呼び出しの木の中で、親と子の名前が同じ（自分を呼ぶ）ところがあれば True。"""
+    return any(k.split("__")[0] == parent or has_self(v, k.split("__")[0])
+               for group in node for k, v in group.items())
+
+
+def load_traces(folder):
+    """フォルダの trace*.json を読み、自分を呼ぶ部分のないものだけを [(ファイル名, 中身)] で返す。"""
+    traces = []
+    for path in sorted(glob.glob(os.path.join(folder, "trace*.json"))):
+        trace = json.load(open(path))
+        root = list(trace)[0]                       # "s0__12345"
+        if not has_self(trace[root], root.split("__")[0]):
+            traces.append((os.path.basename(path), trace))
+    return traces
+
+
+def main():
+    url, folder, repeat, out_csv = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+
+    # 1・2. 送る順番：「全トレースを1周」を repeat 回
+    traces = load_traces(folder)
+    order = traces * repeat
+    print(f"{len(traces)} traces x {repeat} = {len(order)} requests -> {url}")
+
+    session = requests.Session()  # s0 との TCP 接続を使い回す
+
+    # 3. 慣らし（結果は捨てる）
+    for name, trace in order[:WARMUP]:
+        session.post(url, json=trace)
+
+    # 4. 本番：1件ずつ送って時間を測る
+    rows = []
+    for name, trace in order:
+        start = time.perf_counter()
+        response = session.post(url, json=trace)
+        ms = (time.perf_counter() - start) * 1000
+        rows.append((name, response.status_code, ms))
+
+    # 5. CSV に書き出す（1行に1件）
+    os.makedirs(os.path.dirname(out_csv) or ".", exist_ok=True)
+    with open(out_csv, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["trace", "status", "ms"])
+        writer.writerows(rows)
+
+    # まとめを表示する
+    times = sorted(ms for _, _, ms in rows)
+    errors = sum(1 for _, status, _ in rows if status != 200)
+    print(f"done: {len(rows)} requests, non-200 {errors}")
+    print(f"p50 {times[len(times) // 2]:.2f} ms  p99 {times[int(len(times) * 0.99)]:.2f} ms"
+          f"  mean {sum(times) / len(times):.2f} ms")
+    print(f"wrote {out_csv}")
+
+
+if __name__ == "__main__":
+    main()
