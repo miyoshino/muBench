@@ -1,0 +1,39 @@
+# [app16 用] k8s/ の写し（s1 → s9、namespace mub-nb-app16、入口 31117）。Alibaba トレース app16（s0 → s9 の1段）用。
+# 注意: mub-nb（s0→s1）と同じ MAC を使うので、同時に動かさないこと（片方の Deployment を消してから apply する）。
+# Multus が Pod に付ける2枚目のインターフェース（net1）の設定。ping-pong/deploy/networks.yaml と同じ形。
+#   macvlan : ホストの eth0 の上に、自分の MAC を持つ仮想 NIC を作る
+#   bridge  : 同じ eth0 の上の macvlan 同士で、直接フレームをやり取りできる
+#   ipam {} : IP は割り当てない（NetBlocks は IP を使わない）
+#   tuning  : net1 の MAC を固定する。runtime/routing.c の「ID → MAC」の表と一致させること
+# 1つの NAD は MAC が固定なので、同時に1つの Pod だけが使う（Deployment は replicas: 1、Recreate）。
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: s0-net
+  namespace: mub-nb-app16
+spec:
+  config: |
+    {
+      "cniVersion": "0.3.1",
+      "name": "s0-net",
+      "plugins": [
+        {"type": "macvlan", "master": "eth0", "mode": "bridge", "ipam": {}},
+        {"type": "tuning", "mac": "02:00:00:31:00:00"}
+      ]
+    }
+---
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: s9-net
+  namespace: mub-nb-app16
+spec:
+  config: |
+    {
+      "cniVersion": "0.3.1",
+      "name": "s9-net",
+      "plugins": [
+        {"type": "macvlan", "master": "eth0", "mode": "bridge", "ipam": {}},
+        {"type": "tuning", "mac": "02:00:00:32:00:00"}
+      ]
+    }
