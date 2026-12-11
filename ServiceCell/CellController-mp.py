@@ -15,7 +15,7 @@ from flask import Flask, Response, json, make_response, request
 import prometheus_client
 from prometheus_client import CollectorRegistry, Summary, multiprocess, Histogram
 
-from ExternalServiceExecutor import init_REST, init_gRPC, run_external_service
+from ExternalServiceExecutor import init_REST, init_gRPC, init_NetBlocks, run_external_service
 from InternalServiceExecutor import run_internal_service
 
 import mub_pb2_grpc as pb2_grpc
@@ -336,6 +336,9 @@ if __name__ == '__main__':
             # daemon=True：Flask（本体）が終わると一緒に終わる
             Thread(target=nb.serve, args=(conn, handle), daemon=True).start()
             app.logger.info("NetBlocks serve thread started")
+        else:
+            # 呼ぶ側（s0）：下流の呼び出しを NetBlocks にする
+            init_NetBlocks(nb, conn, app)
 
         # Flask HTTP REST server started for Prometheus metrics and for the entry point (s0) that anyway receives REST requests from API gateway
         app.run(host='0.0.0.0', port=8080, threaded=True)

@@ -13,6 +13,10 @@ from pprint import pprint
 service_stub = dict()
 s = requests.Session()
 
+# NetBlocks 用（init_NetBlocks で設定される）
+nb_client = None   # nb.py の NetBlocks
+nb_conn = None     # nb_client.connect() で作った相手との接続
+
 def init_REST(app):
     app.logger.info("Init REST function")
     global request_function
@@ -31,6 +35,14 @@ def init_gRPC(my_service_graph, workmodel, server_port, app):
                 '{}:{}'.format(host, server_port))
             # bind the client and the server
             service_stub[service] = pb2_grpc.MicroServiceStub(channel)
+
+def init_NetBlocks(nb, conn, app):
+    app.logger.info("Init NetBlocks function")
+    global request_function, nb_client, nb_conn
+    request_function = request_NetBlocks
+    # CellController で作った NetBlocks と接続を覚えておく（request_NetBlocks で使う）
+    nb_client = nb
+    nb_conn = conn
 
 def request_REST(service,id,work_model,s,trace,query_string, app, jaeger_context):
     try:
@@ -67,6 +79,21 @@ def request_gRPC(service,id,work_model,s,trace,query_string,app, trace_context=N
     # app.logger.info(f'{message}')
     response = service_stub[service].GetMicroServiceResponse(message)
     return response
+
+class NetBlocksResponse:
+    def __init__(self, status_code, text):
+        self.status_code = status_code   # True / False（gRPC と同じ形）
+        self.text = text                 # 本文（str）
+
+def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trace_context=None):
+    # 要求の中身は s1 が見ないので、サービス名を送る
+    reply = nb_client.call(nb_conn, service.encode(), timeout=3)
+    if reply is None:                    # 時間切れ
+        app.logger.error("Error in request external service %s -- NetBlocks timeout" % service)
+        return NetBlocksResponse(False, "")
+    if reply[:1] == b"1":                # 先頭1バイトが成功の印
+        return NetBlocksResponse(True, reply[1:].decode())   # 2バイト目からが本文
+    return NetBlocksResponse(False, "")  # s1 が b"0" を返した
 
 
 def external_service(group,id,work_model,trace,query_string, app, trace_context):
