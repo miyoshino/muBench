@@ -96,7 +96,9 @@ def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trac
         payload = service.encode()
     try:
         conn = nb_conns[service.split("__")[0]]   # "s4__16360" → "s4" の接続
-        reply = nb_client.call(conn, payload, timeout=3)
+        # 時間切れは gunicorn（REST 版の HTTP サーバ）の既定と同じ 30 秒にそろえる
+        # （下流がさらに多くの呼び出しをする場合、3 秒では足りないことがあった）
+        reply = nb_client.call(conn, payload, timeout=30)
     except KeyError:                     # workmodel にないサービス（接続を作っていない）
         app.logger.error("Error in request external service %s -- no NetBlocks connection" % service)
         return NetBlocksResponse(False, "")

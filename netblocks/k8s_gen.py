@@ -188,7 +188,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("graph", help="service_graph.json または workmodel.json")
     parser.add_argument("name", help="出力の名前（namespace とフォルダ名に使う。例 app5）")
-    parser.add_argument("--image", default="docker.io/library/mubench-nb:v2")
+    parser.add_argument("--image", default="docker.io/library/mubench-nb:v3")
     parser.add_argument("--nb-port", type=int, default=31120, help="NetBlocks 版の入口の NodePort")
     parser.add_argument("--rest-port", type=int, default=31121, help="REST 版の入口の NodePort")
     parser.add_argument("--response-bytes", type=int, default=500, help="fixed_loader の応答の大きさ")
