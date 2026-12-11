@@ -94,7 +94,11 @@ def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trac
     else:
         # トレースなし：相手は中身を見ないので、サービス名だけ送る
         payload = service.encode()
-    reply = nb_client.call(nb_conn, payload, timeout=3)
+    try:
+        reply = nb_client.call(nb_conn, payload, timeout=3)
+    except ValueError as err:            # 大きすぎて送れない（nb.py の MAX_PAYLOAD）
+        app.logger.error("Error in request external service %s -- %s" % (service, err))
+        return NetBlocksResponse(False, "")
     if reply is None:                    # 時間切れ
         app.logger.error("Error in request external service %s -- NetBlocks timeout" % service)
         return NetBlocksResponse(False, "")

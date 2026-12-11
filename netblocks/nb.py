@@ -12,6 +12,9 @@ import time
 
 READ_READY = 1  # nb_runtime.h の QUEUE_EVENT_READ_READY
 MAX_MESSAGE = 1024  # 1回に受け取る最大バイト数
+# 1回に送れる最大バイト数 = 1フレーム（linux_runtime.c の MAX_FRAME 1024）- ヘッダ（metadata.h の PP_HEADER_SIZE 22）
+# これを超えると C 側が exit(1) でプロセスごと終了するので、送る前に Python で止める
+MAX_PAYLOAD = 1024 - 22
 
 # C のコールバックの型: void (*)(int event, nb__connection_t *conn)
 CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_void_p)
@@ -61,7 +64,10 @@ class NetBlocks:
         return self.lib.nb__establish(peer_id, peer_app, my_app, self._callback)
 
     def call(self, conn, data, timeout=10):
-        """data を送り、返事の bytes を返す。timeout 秒以内に届かなければ None。（s0 用）"""
+        """data を送り、返事の bytes を返す。timeout 秒以内に届かなければ None。（s0 用）
+        data が MAX_PAYLOAD を超えるときは送らずに ValueError を出す。"""
+        if len(data) > MAX_PAYLOAD:
+            raise ValueError(f"message too large: {len(data)} > {MAX_PAYLOAD} bytes")
         self.received = None                    # 1. 前回の返事を消す
         self.lib.nb__send(conn, data, len(data))  # 2. 送る
         deadline = time.time() + timeout
@@ -80,4 +86,6 @@ class NetBlocks:
             request = self.received
             self.received = None                # 次の要求のために空にする
             reply = handler(request)            # µBench の処理（今は任意の関数）
+            if len(reply) > MAX_PAYLOAD:
+                reply = b"0"                    # 大きすぎる返事は送れないので「失敗」を返す
             self.lib.nb__send(conn, reply, len(reply))  # 返事を送る
