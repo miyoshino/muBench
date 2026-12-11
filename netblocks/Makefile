@@ -27,15 +27,17 @@ RUNTIME_SRC := runtime/linux_runtime.c runtime/routing.c \
                $(GEN_DIR)/nb_simple.c \
                $(NETBLOCKS)/runtime/nb_runtime.c $(NETBLOCKS)/runtime/nb_timer.c
 
-.PHONY: all clean
+.PHONY: all clean FORCE
 all: $(BUILD)/libnb.so
 
 # 1. BuildIt。出力先を build/ に向け、submodule の中を汚さない
 $(BUILDIT_LIB):
 	$(MAKE) -C $(NETBLOCKS)/buildit -j$(JOBS) BUILD_DIR=$(BUILD)/buildit $@
 
-# 2. NetBlocks 本体
-$(NETBLOCKS_LIB): $(BUILDIT_LIB)
+# 2. NetBlocks 本体（submodule の net-blocks、feature/mubench ブランチ）
+#    FORCE：毎回 net-blocks の Makefile に任せる。net-blocks のソースを直したときだけ作り直される
+#    （変わっていなければ libnet_blocks.a の時刻は変わらないので、3 以降も作り直されない）
+$(NETBLOCKS_LIB): $(BUILDIT_LIB) FORCE
 	$(MAKE) -C $(NETBLOCKS) -j$(JOBS) \
 	    BUILD_DIR=$(BUILD)/net-blocks \
 	    SCRATCH_DIR=$(BUILD)/net-blocks/scratch \

@@ -314,7 +314,8 @@ if __name__ == '__main__':
         nb_interface = os.environ.get("NB_INTERFACE", "eth0")
         nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, service_id(ID), routes)
 
-        # 自分以外の全サービスと接続しておく（接続表にない相手からフレームが届くと、NetBlocks が abort するため）
+        # 自分以外の全サービスと接続しておく（NetBlocks は、接続表にない相手から届いたフレームを捨てる。
+        # 呼んでくる相手も、返事を返す相手も、受け取るには表に載っている必要がある）
         conns = {name: nb.connect(service_id(name), APP_ID, APP_ID) for name in all_services if name != ID}
         app.logger.info(f"NetBlocks ready: {ID} id={service_id(ID):#x} peers={len(conns)}")
 
