@@ -4,4 +4,5 @@
 !ServiceCell/CellController-mp.py
 !ServiceCell/ExternalServiceExecutor.py
 !netblocks/nb.py
+!netblocks/set_mac.py
 !netblocks/build/libnb.so

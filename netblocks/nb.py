@@ -19,6 +19,7 @@ ctypes の細かい設定（argtypes、in_dll、CFUNCTYPE）はこのファイ�
 """
 import collections
 import ctypes
+import socket
 import threading
 import time
 
@@ -44,20 +45,19 @@ APP_ID = 8080
 DEFAULT_ROUTES = {0xC0000201: "02:00:00:31:00:00", 0xC0000202: "02:00:00:32:00:00"}
 
 
-# ---- µBench 用：サービス名から ID と MAC を決める規則 ----
-# Kubernetes の NAD（net1 の MAC）も、同じ規則で作ること。
-# 将来 MAC を Kubernetes から引くようにするときは、service_mac() の代わりにそちらを routes に入れればよい。
+# ---- µBench 用：Pod の IP から ID と MAC を決める ----
+# 名前 → IP は Kubernetes（Headless Service の DNS）が答える。IP → ID → MAC はこの計算で決める。
+# 各 Pod の net1 の MAC も、initContainer（set_mac.py）が同じ計算で自分の IP から付ける。
 
-def service_id(name):
-    """"s4" や "s4__16360" → ID 0xC0000205（= 192.0.2.5）。sN の N に 0xC0000201 を足す。"""
-    number = int(name.split("__")[0][1:])   # "s4__16360" → "s4" → 4
-    return 0xC0000201 + number
+def ip_id(ip):
+    """"10.1.251.178" → ID 0x0A01FBB2（IPv4 の4バイトを、そのまま32bitの数にする）。"""
+    return int.from_bytes(socket.inet_aton(ip), "big")
 
 
-def service_mac(global_id):
-    """ID 0xC0000205 → "02:00:c0:00:02:05"（先頭 02:00 の後ろに ID の4バイトを並べる）。"""
+def id_mac(global_id):
+    """ID 0x0A01FBB2 → "02:00:0a:01:fb:b2"（先頭 02:00 の後ろに ID の4バイトを並べる）。
+    02 は「ローカルで決めたアドレス」の印。IP が違えば MAC も必ず違う。"""
     return "02:00:" + ":".join(f"{(global_id >> shift) & 0xFF:02x}" for shift in (24, 16, 8, 0))
-
 
 class NetBlocks:
     def __init__(self, lib_path, interface, my_id, routes=None):

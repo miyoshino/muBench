@@ -17,11 +17,12 @@ $K apply -f $DIR/nb.yaml
 $K -n $NS wait --for=condition=available deploy --all --timeout=300s
 sleep 5   # 入口（NodePort）の準備を待つ
 
-# 2. 各サービスの net1 の MAC が、nb.py の規則（service_mac）と同じか
+# 2. 各サービスの net1 の MAC が、Pod の IP から計算した MAC（nb.py の ip_id / id_mac）と同じか
 for name in $($K -n $NS get deploy -o jsonpath='{.items[*].metadata.name}'); do
+    ip=$($K -n $NS get pod -l app=$name -o jsonpath='{.items[0].status.podIP}')
     actual=$($K -n $NS exec deploy/$name -- cat /sys/class/net/net1/address)
-    expected=$(cd netblocks && python3 -c "from nb import service_id, service_mac; print(service_mac(service_id('$name')))")
-    if [ "$actual" = "$expected" ]; then echo "$name net1 $actual  OK"; else echo "$name net1 $actual  NG (expected $expected)"; fi
+    expected=$(cd netblocks && python3 -c "from nb import ip_id, id_mac; print(id_mac(ip_id('$ip')))")
+    if [ "$actual" = "$expected" ]; then echo "$name $ip net1 $actual  OK"; else echo "$name $ip net1 $actual  NG (expected $expected)"; fi
 done
 
 # 3. トレースを1件送る（200 なら OK）

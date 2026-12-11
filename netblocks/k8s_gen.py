@@ -19,15 +19,15 @@
 
 別のマシンでは --node（Kubernetes のノード名）と --master（macvlan の親にする IF）を指定する。
 
-注意: NetBlocks 版はどのアプリでも同じ規則で MAC を決める（nb.py の service_mac）。
-      s0 の MAC はどのアプリでも同じになるので、NetBlocks 版は同時に1つのアプリだけ動かすこと。
+NetBlocks 版の宛先の決め方:
+  名前 → Pod の IP … サービスごとの Headless Service（DNS が Pod の IP を直接返す）
+  IP → MAC         … nb.py の ip_id / id_mac で計算。各 Pod の net1 の MAC は、initContainer（set_mac.py）が
+                     自分の IP から付ける。NAD は1つだけで、MAC は指定しない
 """
 import argparse
 import json
 import os
 import shutil
-
-from nb import service_id, service_mac   # MAC の規則は nb.py の1か所だけに置く
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENTRY = "s0"   # 入口（HTTP で受けるサービス）。µBench・Alibaba では s0
@@ -61,12 +61,22 @@ def deployment(name, namespace, image, nb, node):
            f'            - {{name: PN, value: "1"}}\n'
            f'            - {{name: TN, value: "1"}}\n')
     security = ""
+    init = ""
     if nb:
-        annotations += f"        k8s.v1.cni.cncf.io/networks: '[{{\"name\":\"{name}-net\",\"interface\":\"net1\"}}]'\n"
-        env += "            - {name: NB_INTERFACE, value: net1}\n"
+        annotations += "        k8s.v1.cni.cncf.io/networks: '[{\"name\":\"nb-net\",\"interface\":\"net1\"}]'\n"
+        pod_ip = "            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}\n"  # 自分の IP（Downward API）
+        env += "            - {name: NB_INTERFACE, value: net1}\n" + pod_ip
         if name != ENTRY:
             env += '            - {name: NB_SERVE, value: "1"}\n'   # 入口以外は呼ばれる側にもなる
         security = "          securityContext:\n            capabilities:\n              add: [NET_RAW]\n"
+        # 本体より先に1回だけ動き、net1 の MAC を自分の IP から付ける。MAC を変える権限（NET_ADMIN）はここにだけ
+        init = (f"      initContainers:\n"
+                f"        - name: set-mac\n"
+                f"          image: {image}\n"
+                f"          imagePullPolicy: Never\n"
+                f"          command: [python3, /netblocks/set_mac.py]\n"
+                f"          env:\n{pod_ip}"
+                f"          securityContext:\n            capabilities:\n              add: [NET_ADMIN]\n")
     return f"""apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -85,7 +95,7 @@ spec:
 {annotations}    spec:
       nodeSelector:
         kubernetes.io/hostname: {node}
-      containers:
+{init}      containers:
         - name: {name}
           image: {image}
           imagePullPolicy: Never
@@ -113,29 +123,45 @@ spec:
 """
 
 
-def nad(name, namespace, master):
-    """NetBlocks 版：net1（macvlan）の設定。MAC は nb.py の規則で決める。"""
-    mac = service_mac(service_id(name))
+def nad(namespace, master):
+    """NetBlocks 版：net1（macvlan）の設定。全サービスで1つ。MAC は initContainer が付けるので、ここでは決めない。"""
     return f"""apiVersion: k8s.cni.cncf.io/v1
 kind: NetworkAttachmentDefinition
 metadata:
-  name: {name}-net
+  name: nb-net
   namespace: {namespace}
 spec:
   config: |
-    {{"cniVersion": "0.3.1", "name": "{name}-net", "plugins": [
-      {{"type": "macvlan", "master": "{master}", "mode": "bridge", "ipam": {{}}}},
-      {{"type": "tuning", "mac": "{mac}"}}]}}
+    {{"cniVersion": "0.3.1", "name": "nb-net", "plugins": [
+      {{"type": "macvlan", "master": "{master}", "mode": "bridge", "ipam": {{}}}}]}}
 """
 
 
-def service(name, namespace, node_port=None):
+def headless_service(name, namespace):
+    """NetBlocks 版：名前 → Pod の IP を DNS で引くための Headless Service（clusterIP: None）。
+    publishNotReadyAddresses：Pod が Ready になる前から DNS に載せる。各 Pod は起動の途中で相手の IP を引くので、
+    これがないと、お互いに「相手が Ready になるのを待つ」状態で止まる。"""
+    return f"""apiVersion: v1
+kind: Service
+metadata:
+  name: {name}
+  namespace: {namespace}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{app: {name}}}
+  ports:
+    - {{name: http, port: 8080}}
+"""
+
+
+def service(name, namespace, node_port=None, service_name=None):
     """Kubernetes の Service。node_port があれば外から入れる入口（NodePort）にする。"""
     if node_port:
         return f"""apiVersion: v1
 kind: Service
 metadata:
-  name: {name}
+  name: {service_name or name}
   namespace: {namespace}
 spec:
   type: NodePort
@@ -183,13 +209,17 @@ def generate(graph, mode, namespace, node_port, image, response_bytes, node, mas
     workmodel = make_workmodel(graph, "netblocks" if nb else "rest", response_bytes)
     parts = [f"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {namespace}\n",
              configmaps(namespace, workmodel, loader)]
+    if nb:
+        parts.append(nad(namespace, master))
     for name in graph:
-        if nb:
-            parts.append(nad(name, namespace, master))
         parts.append(deployment(name, namespace, image, nb, node))
-        if name == ENTRY:
+        if nb:
+            parts.append(headless_service(name, namespace))     # 名前 → Pod の IP
+            if name == ENTRY:                                   # 入口（名前は Headless Service と分ける）
+                parts.append(service(name, namespace, node_port, service_name=f"{name}-entry"))
+        elif name == ENTRY:
             parts.append(service(name, namespace, node_port))   # 入口
-        elif not nb:
+        else:
             parts.append(service(name, namespace))              # REST 版は名前で呼ぶので Service が要る
     return "---\n".join(parts)
 
@@ -226,7 +256,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("graph", help="service_graph.json または workmodel.json")
     parser.add_argument("name", help="出力の名前（namespace とフォルダ名に使う。例 app5）")
-    parser.add_argument("--image", default="docker.io/library/mubench-nb:v3")
+    parser.add_argument("--image", default="docker.io/library/mubench-nb:v4")
     parser.add_argument("--nb-port", type=int, default=31120, help="NetBlocks 版の入口の NodePort")
     parser.add_argument("--rest-port", type=int, default=31121, help="REST 版の入口の NodePort")
     parser.add_argument("--response-bytes", type=int, default=500, help="fixed_loader の応答の大きさ")

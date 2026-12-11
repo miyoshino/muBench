@@ -305,19 +305,37 @@ if __name__ == '__main__':
         #    （コンテナでは NB_DIR でマウント先を指定する。なければ ../netblocks）
         NB_DIR = os.environ.get("NB_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "netblocks"))
         sys.path.append(NB_DIR)
-        from nb import NetBlocks, APP_ID, service_id, service_mac
+        from nb import NetBlocks, APP_ID, ip_id, id_mac
+        import socket
 
-        # ② 自分と相手の ID・MAC は、サービス名から規則で決める（nb.py の service_id / service_mac）
+        def resolve(name, wait_sec=180):
+            """サービス名 → その Pod の IP の一覧（Headless Service の DNS）。引けるまで待つ（相手の起動を待つため）。"""
+            deadline = time.time() + wait_sec
+            while True:
+                try:
+                    return sorted({a[4][0] for a in socket.getaddrinfo(name, None, socket.AF_INET)})
+                except socket.gaierror:
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(1)
+
+        # ② 名前 → IP は Kubernetes（DNS）に聞き、IP → ID → MAC は計算で決める（nb.py の ip_id / id_mac）
         #    workmodel には、アプリの全サービスの名前が載っている
-        all_services = list(globalDict['work_model'].keys())
-        routes = {service_id(name): service_mac(service_id(name)) for name in all_services}
+        my_ip = os.environ.get("POD_IP") or socket.gethostbyname(socket.gethostname())
+        peer_ips = {name: resolve(name) for name in globalDict['work_model'] if name != ID}
+        all_ips = [my_ip] + [ip for ips in peer_ips.values() for ip in ips]
+        routes = {ip_id(ip): id_mac(ip_id(ip)) for ip in all_ips}
         nb_interface = os.environ.get("NB_INTERFACE", "eth0")
-        nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, service_id(ID), routes)
+        nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, ip_id(my_ip), routes)
 
-        # 自分以外の全サービスと接続しておく（NetBlocks は、接続表にない相手から届いたフレームを捨てる。
+        # 自分以外の全 Pod と接続しておく（NetBlocks は、接続表にない相手から届いたフレームを捨てる。
         # 呼んでくる相手も、返事を返す相手も、受け取るには表に載っている必要がある）
-        conns = {name: nb.connect(service_id(name), APP_ID, APP_ID) for name in all_services if name != ID}
-        app.logger.info(f"NetBlocks ready: {ID} id={service_id(ID):#x} peers={len(conns)}")
+        # 呼ぶときは、サービスごとに最初の Pod を使う（レプリカが1つなら、その Pod）
+        conns = {}
+        for name, ips in peer_ips.items():
+            pod_conns = [nb.connect(ip_id(ip), APP_ID, APP_ID) for ip in ips]
+            conns[name] = pod_conns[0]
+        app.logger.info(f"NetBlocks ready: {ID} ip={my_ip} mac={id_mac(ip_id(my_ip))} peers={peer_ips}")
 
         # 下流の呼び出し（request_NetBlocks）は、サービス名で conns から接続を選ぶ
         init_NetBlocks(nb, conns, app)
