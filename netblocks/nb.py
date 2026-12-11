@@ -37,10 +37,32 @@ MAX_PAYLOAD = 1024 - 22 - 1
 # C のコールバックの型: void (*)(int event, nb__connection_t *conn)
 CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_void_p)
 
+# 全サービスで共通のアプリ番号（UDP のポート番号に相当）。相手の区別は ID（MAC）で行う
+APP_ID = 8080
+
+# routes を渡さないときの表（前の版のテスト用スクリプトが使う2台分）
+DEFAULT_ROUTES = {0xC0000201: "02:00:00:31:00:00", 0xC0000202: "02:00:00:32:00:00"}
+
+
+# ---- µBench 用：サービス名から ID と MAC を決める規則 ----
+# Kubernetes の NAD（net1 の MAC）も、同じ規則で作ること。
+# 将来 MAC を Kubernetes から引くようにするときは、service_mac() の代わりにそちらを routes に入れればよい。
+
+def service_id(name):
+    """"s4" や "s4__16360" → ID 0xC0000205（= 192.0.2.5）。sN の N に 0xC0000201 を足す。"""
+    number = int(name.split("__")[0][1:])   # "s4__16360" → "s4" → 4
+    return 0xC0000201 + number
+
+
+def service_mac(global_id):
+    """ID 0xC0000205 → "02:00:c0:00:02:05"（先頭 02:00 の後ろに ID の4バイトを並べる）。"""
+    return "02:00:" + ":".join(f"{(global_id >> shift) & 0xFF:02x}" for shift in (24, 16, 8, 0))
+
 
 class NetBlocks:
-    def __init__(self, lib_path, interface, my_id):
-        """libnb.so を読み込み、NetBlocks を初期化する。"""
+    def __init__(self, lib_path, interface, my_id, routes=None):
+        """libnb.so を読み込み、NetBlocks を初期化する。
+        routes は {ID: "MAC"} の辞書。自分と、やり取りする全員を入れる（初期化で自分の MAC を引くため、先に登録する）。"""
         self.lib = ctypes.CDLL(lib_path)
         lib = self.lib
 
@@ -50,6 +72,11 @@ class NetBlocks:
         lib.nb__send.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
         lib.nb__read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
         lib.nb__linux_runtime_init.argtypes = [ctypes.c_char_p]
+        lib.nb__add_route.argtypes = [ctypes.c_uint, ctypes.c_char_p]
+
+        # ID → MAC の表を C 側（runtime/routing.c）に登録する
+        for global_id, mac in (routes or DEFAULT_ROUTES).items():
+            lib.nb__add_route(global_id, bytes.fromhex(mac.replace(":", "")))
 
         # 初期化: IF を開く → 自分の ID を設定 → プロトコルを初期化
         lib.nb__linux_runtime_init(interface.encode())

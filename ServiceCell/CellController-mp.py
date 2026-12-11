@@ -298,59 +298,69 @@ if __name__ == '__main__':
         # Flask HTTP REST server started for Prometheus metrics and for the entry point (s0) that anyway receives REST requests from API gateway
         app.run(host='0.0.0.0', port=8080, threaded=True)
     elif request_method == "netblocks":
-        # s1：NetBlocks を初期化 → connect → serve を別スレッドで動かす
-        #      handler の中で run_internal_service(...) を呼び、b"1" + 本文 を返す
-        # s0：（段階4で request_NetBlocks を足す）
+        # どのサービスも：NetBlocks を初期化 → workmodel の全サービスと接続 → 下流の呼び出しを NetBlocks にする
+        # 呼ばれる側（NB_SERVE=1）は、さらに要求を受け付ける（handle の中で、下流をさらに呼べる）
 
         # ① nb.py を読み込む。netblocks/ は ServiceCell/ の外にあるので、探す場所に足す
         #    （コンテナでは NB_DIR でマウント先を指定する。なければ ../netblocks）
         NB_DIR = os.environ.get("NB_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "netblocks"))
         sys.path.append(NB_DIR)
-        from nb import NetBlocks
+        from nb import NetBlocks, APP_ID, service_id, service_mac
 
-        # ② 自分と相手の情報は環境変数で受け取る（ID・ZONE と同じやり方）
-        #    ID は 16進の文字列（例 "0xc0000202"）→ int(..., 16) で整数にする
+        # ② 自分と相手の ID・MAC は、サービス名から規則で決める（nb.py の service_id / service_mac）
+        #    workmodel には、アプリの全サービスの名前が載っている
+        all_services = list(globalDict['work_model'].keys())
+        routes = {service_id(name): service_mac(service_id(name)) for name in all_services}
         nb_interface = os.environ.get("NB_INTERFACE", "eth0")
-        nb_my_id = int(os.environ["NB_MY_ID"], 16)
-        nb_my_app = int(os.environ["NB_MY_APP"])
-        nb_peer_id = int(os.environ["NB_PEER_ID"], 16)
-        nb_peer_app = int(os.environ["NB_PEER_APP"])
+        nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, service_id(ID), routes)
 
-        # NetBlocks を初期化し、相手との接続を作る
-        nb = NetBlocks(os.path.join(NB_DIR, "build", "libnb.so"), nb_interface, nb_my_id)
-        conn = nb.connect(nb_peer_id, nb_peer_app, nb_my_app)
-        app.logger.info(f"NetBlocks ready: my_id={nb_my_id:#x} app={nb_my_app} peer={nb_peer_id:#x}:{nb_peer_app}")
+        # 自分以外の全サービスと接続しておく（接続表にない相手からフレームが届くと、NetBlocks が abort するため）
+        conns = {name: nb.connect(service_id(name), APP_ID, APP_ID) for name in all_services if name != ID}
+        app.logger.info(f"NetBlocks ready: {ID} id={service_id(ID):#x} peers={len(conns)}")
 
-        # ③ 呼ばれる側（s1）だけ、要求を待つ serve を別スレッドで動かす
+        # 下流の呼び出し（request_NetBlocks）は、サービス名で conns から接続を選ぶ
+        init_NetBlocks(nb, conns, app)
+
+        # ③ 呼ばれたときの処理。start_worker（HTTP の入口）と同じ流れを NetBlocks 用にしたもの
         def handle(message):
-            """要求が届くたびに呼ばれる。内部処理の結果を b"1" + 本文 で返す。
+            """要求が届くたびに呼ばれる。内部処理 → 下流の呼び出し → b"1" + 本文 を返す。
             message はトレースの JSON（bytes）か、トレースなしならサービス名（b"s1"）。"""
             try:
+                my_work_model = globalDict['work_model'][ID]
                 # トレースが届いたら読む（JSON でなければ、トレースなしとして扱う）
                 try:
                     trace = json.loads(message.decode())   # bytes → 文字列 → 辞書
                 except ValueError:
                     trace = dict()
                 if len(trace) > 0:
-                    # start_worker と同じ確認
+                    # start_worker と同じ確認と、呼び出しの木から「自分が呼ぶ相手」を作る処理
                     assert len(trace.keys()) == 1, 'bad trace format'
                     assert ID == list(trace)[0].split(traceEscapeString)[0], "bad trace format, ID"
-                    app.logger.error(f"NetBlocks trace received: {trace}")
+                    trace[ID] = trace[list(trace)[0]]
+                    my_service_graph = [{'seq_len': len(group), 'services': list(group.keys())} for group in trace[ID]]
+                    my_trace = trace[ID]
+                else:
+                    my_service_graph = my_work_model['external_services']   # トレースなし：workmodel の通り
+                    my_trace = dict()
 
-                body = run_internal_service(globalDict['work_model'][ID]["internal_service"])
+                # 内部処理
+                body = run_internal_service(my_work_model["internal_service"])
+
+                # 下流の呼び出し（呼ぶ相手がいれば）。ここで NetBlocks の call が入れ子で使われる
+                if len(my_service_graph) > 0:
+                    service_error_dict = run_external_service(my_service_graph, globalDict['work_model'], "", my_trace, app)
+                    if len(service_error_dict):
+                        app.logger.error(f"NetBlocks handle: error in external services {service_error_dict}")
+                        return b"0"
                 return b"1" + body.encode()      # 成功
             except Exception as err:
                 app.logger.error(f"NetBlocks handle error: {err}")
                 return b"0"                      # 失敗
 
-        # s0 か s1 かは環境変数 NB_SERVE で決める（"1" なら呼ばれる側）
+        # 呼ばれる側だけ要求を受け付ける（入口の s0 は HTTP で受けるので不要。受け付けると CPU を使い続けるため）
         if os.environ.get("NB_SERVE", "0") == "1":
-            # 要求が届くたびに handle を呼ぶようにする（処理は nb.py の中の別スレッドで行われる）
             nb.start_serving(handle)
-            app.logger.info("NetBlocks serve thread started")
-        else:
-            # 呼ぶ側（s0）：下流の呼び出しを NetBlocks にする
-            init_NetBlocks(nb, conn, app)
+            app.logger.info("NetBlocks serving started")
 
         # Flask HTTP REST server started for Prometheus metrics and for the entry point (s0) that anyway receives REST requests from API gateway
         app.run(host='0.0.0.0', port=8080, threaded=True)

@@ -1,4 +1,10 @@
-#include "network.h"
+/*
+ * NetBlocks の「ID（32bit）→ MAC（48bit）」の変換を、この表で行う。
+ *
+ * 表の中身は Python（nb.py）が起動時に nb__add_route() で登録する。
+ * どの ID にどの MAC を対応させるか（規則で計算する・Kubernetes から引く など）は
+ * Python 側で決めるので、C 側は「登録された表を引くだけ」にしてある。
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,34 +13,49 @@
 #error "This MAC representation requires a little-endian host"
 #endif
 
-/* deploy/udp-networks.yamlで指定した、比較用Podのnet1のMAC。 */
-static const unsigned char sender_mac[6] = {0x02, 0x00, 0x00, 0x31, 0x00, 0x00};
-static const unsigned char receiver_mac[6] = {0x02, 0x00, 0x00, 0x32, 0x00, 0x00};
+/* 生成コードの接続数の上限（gen_headers.h の active_connections[512]）と同じだけ持てるようにする */
+#define MAX_ROUTES 512
 
-/* リンク時の--wrapで、NetBlocksからの呼び出しをこの関数に向ける。
- * 32ビットのIPv4 IDを受け取り、対応する48ビットのMACを返す。 */
-unsigned long long __wrap_nb__routing_table_lookup_from_global(
-    unsigned int global_id, struct routing_table_entry *entries, int entry_count)
+static unsigned int route_ids[MAX_ROUTES];
+static unsigned long long route_macs[MAX_ROUTES];
+static int route_count = 0;
+
+/* 表に1件登録する（同じ ID なら上書き）。mac は6バイト（例 02:00:c0:00:02:01）。 */
+void nb__add_route(unsigned int global_id, const unsigned char *mac)
 {
-    /* この実装では、上流のテーブルは使わず2件だけを対応させる。 */
+    /* 生成コードが MAC の6バイトを同じ順序で書き出せるよう、そのまま詰める */
+    unsigned long long mac_id = 0;
+    memcpy(&mac_id, mac, 6);
+
+    for (int i = 0; i < route_count; i++) {
+        if (route_ids[i] == global_id) {
+            route_macs[i] = mac_id;
+            return;
+        }
+    }
+    if (route_count == MAX_ROUTES) {
+        fprintf(stderr, "Too many routes (max %d)\n", MAX_ROUTES);
+        exit(1);
+    }
+    route_ids[route_count] = global_id;
+    route_macs[route_count] = mac_id;
+    route_count++;
+}
+
+/* リンク時の --wrap で、NetBlocks からの呼び出しをこの関数に向ける。
+ * 32bit の ID を受け取り、表に登録された 48bit の MAC を返す。 */
+unsigned long long __wrap_nb__routing_table_lookup_from_global(
+    unsigned int global_id, void *entries, int entry_count)
+{
+    /* NetBlocks 本体の表（routing を OFF にしているので空）は使わない */
     (void)entries;
     (void)entry_count;
 
-    const unsigned char *mac;
-    switch (global_id) {
-    case SENDER_ID:
-        mac = sender_mac;
-        break;
-    case RECEIVER_ID:
-        mac = receiver_mac;
-        break;
-    default:
-        fprintf(stderr, "Unknown host ID: 0x%08x\n", global_id);
-        exit(1);
+    for (int i = 0; i < route_count; i++) {
+        if (route_ids[i] == global_id) {
+            return route_macs[i];
+        }
     }
-
-    /* 生成コードがMACの6バイトを同じ順序で書き出せるよう格納する。 */
-    unsigned long long mac_id = 0;
-    memcpy(&mac_id, mac, 6);
-    return mac_id;
+    fprintf(stderr, "Unknown host ID: 0x%08x (not registered with nb__add_route)\n", global_id);
+    exit(1);
 }

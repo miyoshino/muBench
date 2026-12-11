@@ -1,0 +1,11 @@
+{
+  "s0": {"external_services": [{"seq_len": 1, "services": ["s1"]}],
+         "internal_service": {"fixed_loader": {"response_bytes": 500}},
+         "request_method": "netblocks", "url": "s0", "path": "/api/v1"},
+  "s1": {"external_services": [{"seq_len": 1, "services": ["s2"]}],
+         "internal_service": {"fixed_loader": {"response_bytes": 500}},
+         "request_method": "netblocks", "url": "s1", "path": "/api/v1"},
+  "s2": {"external_services": [],
+         "internal_service": {"fixed_loader": {"response_bytes": 500}},
+         "request_method": "netblocks", "url": "s2", "path": "/api/v1"}
+}

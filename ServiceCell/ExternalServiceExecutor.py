@@ -15,7 +15,7 @@ s = requests.Session()
 
 # NetBlocks 用（init_NetBlocks で設定される）
 nb_client = None   # nb.py の NetBlocks
-nb_conn = None     # nb_client.connect() で作った相手との接続
+nb_conns = dict()  # {サービス名: nb_client.connect() で作った接続}
 
 def init_REST(app):
     app.logger.info("Init REST function")
@@ -36,13 +36,13 @@ def init_gRPC(my_service_graph, workmodel, server_port, app):
             # bind the client and the server
             service_stub[service] = pb2_grpc.MicroServiceStub(channel)
 
-def init_NetBlocks(nb, conn, app):
+def init_NetBlocks(nb, conns, app):
     app.logger.info("Init NetBlocks function")
-    global request_function, nb_client, nb_conn
+    global request_function, nb_client, nb_conns
     request_function = request_NetBlocks
-    # CellController で作った NetBlocks と接続を覚えておく（request_NetBlocks で使う）
+    # CellController で作った NetBlocks と、サービス名ごとの接続を覚えておく（request_NetBlocks で使う）
     nb_client = nb
-    nb_conn = conn
+    nb_conns = conns
 
 def request_REST(service,id,work_model,s,trace,query_string, app, jaeger_context):
     try:
@@ -95,7 +95,11 @@ def request_NetBlocks(service, id, work_model, s, trace, query_string, app, trac
         # トレースなし：相手は中身を見ないので、サービス名だけ送る
         payload = service.encode()
     try:
-        reply = nb_client.call(nb_conn, payload, timeout=3)
+        conn = nb_conns[service.split("__")[0]]   # "s4__16360" → "s4" の接続
+        reply = nb_client.call(conn, payload, timeout=3)
+    except KeyError:                     # workmodel にないサービス（接続を作っていない）
+        app.logger.error("Error in request external service %s -- no NetBlocks connection" % service)
+        return NetBlocksResponse(False, "")
     except ValueError as err:            # 大きすぎて送れない（nb.py の MAX_PAYLOAD）
         app.logger.error("Error in request external service %s -- %s" % (service, err))
         return NetBlocksResponse(False, "")
