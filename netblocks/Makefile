@@ -19,6 +19,11 @@ SCHEDULE  ?= udp-oe
 GEN_DIR   := $(BUILD)/schedules/$(SCHEDULE)
 JOBS      ?= $(shell nproc)
 
+# g++ 15 以降（Ubuntu 26.04 など）は、他のヘッダから <cstdint> を自動で読み込まなくなった。
+# BuildIt・NetBlocks は uint32_t などを <cstdint> なしで使っているので、全ての C++ のコンパイルで
+# 先に読み込ませる（古い g++ でも害はない）。BuildIt・NetBlocks の Makefile にも CXX="..." で渡す
+CXX += -include cstdint
+
 BUILDIT_LIB   := $(BUILD)/buildit/libbuildit.a
 NETBLOCKS_LIB := $(BUILD)/net-blocks/libnet_blocks.a
 
@@ -32,13 +37,13 @@ all: $(BUILD)/libnb.so
 
 # 1. BuildIt。出力先を build/ に向け、submodule の中を汚さない
 $(BUILDIT_LIB):
-	$(MAKE) -C $(NETBLOCKS)/buildit -j$(JOBS) BUILD_DIR=$(BUILD)/buildit $@
+	$(MAKE) -C $(NETBLOCKS)/buildit -j$(JOBS) CXX="$(CXX)" BUILD_DIR=$(BUILD)/buildit $@
 
 # 2. NetBlocks 本体（submodule の net-blocks、feature/mubench ブランチ）
 #    FORCE：毎回 net-blocks の Makefile に任せる。net-blocks のソースを直したときだけ作り直される
 #    （変わっていなければ libnet_blocks.a の時刻は変わらないので、3 以降も作り直されない）
 $(NETBLOCKS_LIB): $(BUILDIT_LIB) FORCE
-	$(MAKE) -C $(NETBLOCKS) -j$(JOBS) \
+	$(MAKE) -C $(NETBLOCKS) -j$(JOBS) CXX="$(CXX)" \
 	    BUILD_DIR=$(BUILD)/net-blocks \
 	    SCRATCH_DIR=$(BUILD)/net-blocks/scratch \
 	    BUILDIT_LIBRARY_PATH=$(BUILD)/buildit $@
