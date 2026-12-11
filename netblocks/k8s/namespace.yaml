@@ -1,0 +1,6 @@
+# µBench の NetBlocks 版を置く namespace。REST 版（mub-rest-baseline）と名前がぶつからないよう分ける。
+# まとめて消すとき: microk8s kubectl delete namespace mub-nb
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mub-nb

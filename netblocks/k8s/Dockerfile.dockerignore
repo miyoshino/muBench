@@ -1,0 +1,7 @@
+# この Dockerfile 専用の除外リスト（Dockerfile と同じ場所に「<名前>.dockerignore」で置く）。
+# いったん全部除外し、COPY で使うファイルだけ戻す。ビルドの材料を小さくするため
+*
+!ServiceCell/CellController-mp.py
+!ServiceCell/ExternalServiceExecutor.py
+!netblocks/nb.py
+!netblocks/build/libnb.so
