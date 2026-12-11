@@ -8,6 +8,7 @@ NetBlocks（libnb.so）を Python から使うためのwrapper。
 ctypes の細かい設定（argtypes、in_dll、CFUNCTYPE）はこのファイルの中に閉じ込める。
 """
 import ctypes
+import threading
 import time
 
 READ_READY = 1  # nb_runtime.h の QUEUE_EVENT_READ_READY
@@ -45,6 +46,9 @@ class NetBlocks:
         # TODO: 受け取った bytes を入れておく変数を用意する（例: self.received = None）
         self.received = None  # 受信したデータを入れる変数
 
+        # call を同時に1つだけにするための鍵（受け取り場所も C の送信バッファも1つしかないため）
+        self._lock = threading.Lock()
+
 
     def _on_event(self, event, conn):
         """データが届いたときに C から呼ばれる。"""
@@ -68,14 +72,17 @@ class NetBlocks:
         data が MAX_PAYLOAD を超えるときは送らずに ValueError を出す。"""
         if len(data) > MAX_PAYLOAD:
             raise ValueError(f"message too large: {len(data)} > {MAX_PAYLOAD} bytes")
-        self.received = None                    # 1. 前回の返事を消す
-        self.lib.nb__send(conn, data, len(data))  # 2. 送る
-        deadline = time.time() + timeout
-        while self.received is None:            # 3. 返事が届くまで受信を進める
-            if time.time() > deadline:
-                return None                     #    時間切れ
-            self.poll()
-        return self.received                    # 4. 届いた返事を返す
+        # 送ってから返事を受け取るまでを1組として、他のスレッドと重ならないようにする
+        # （with を抜けるとき、return でも例外でも鍵は必ず外れる）
+        with self._lock:
+            self.received = None                    # 1. 前回の返事を消す
+            self.lib.nb__send(conn, data, len(data))  # 2. 送る
+            deadline = time.time() + timeout
+            while self.received is None:            # 3. 返事が届くまで受信を進める
+                if time.time() > deadline:
+                    return None                     #    時間切れ
+                self.poll()
+            return self.received                    # 4. 届いた返事を返す
 
     def serve(self, conn, handler):
         """届いた要求を handler(bytes) で処理し、戻り値を送り返す。ずっと繰り返す。（s1 用）"""
