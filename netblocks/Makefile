@@ -28,7 +28,7 @@ BUILDIT_LIB   := $(BUILD)/buildit/libbuildit.a
 NETBLOCKS_LIB := $(BUILD)/net-blocks/libnet_blocks.a
 
 # libnb.so に入れる C ファイル
-RUNTIME_SRC := runtime/linux_runtime.c runtime/routing.c \
+RUNTIME_SRC := runtime/linux_runtime.c \
                $(GEN_DIR)/nb_simple.c \
                $(NETBLOCKS)/runtime/nb_runtime.c $(NETBLOCKS)/runtime/nb_timer.c
 
@@ -61,11 +61,11 @@ $(GEN_DIR)/proto.txt: $(GEN_DIR)/gen
 	$< $(GEN_DIR)/gen_headers.h $(GEN_DIR)/nb_simple.c $(GEN_DIR)/metadata.h > $@
 
 # 5. libnb.so（-shared -fPIC：Python から読み込める共有ライブラリにする）
-#    --wrap：ID → MAC の変換だけを runtime/routing.c の関数に差し替える
-$(BUILD)/libnb.so: $(GEN_DIR)/proto.txt runtime/linux_runtime.c runtime/routing.c runtime/network.h
+#    相手は MAC そのもので指定するので（nb.py の mac_host_id）、ID → MAC の変換は C 側に置かない
+$(BUILD)/libnb.so: $(GEN_DIR)/proto.txt runtime/linux_runtime.c runtime/network.h
 	$(CC) -O2 -std=gnu11 -fno-strict-aliasing -shared -fPIC \
 	    -Iruntime -I$(NETBLOCKS)/runtime -I$(GEN_DIR) \
-	    $(RUNTIME_SRC) -Wl,--wrap=nb__routing_table_lookup_from_global -o $@
+	    $(RUNTIME_SRC) -o $@
 
 clean:
 	rm -rf $(BUILD)

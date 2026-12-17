@@ -36,9 +36,9 @@ RPC_METHOD = 1                 # µBench が使うメソッドの番号（「要
 WILDCARD_ID = 0                # 待ち受けの接続の相手（nb__wildcard_host_identifier）
 
 # 1回に送れる中身の最大バイト数
-#   = 1フレーム（linux_runtime.c の MAX_FRAME 1024）- ヘッダ（rpc-oe の metadata.h の PP_HEADER_SIZE 34）
+#   = 1フレーム（linux_runtime.c の MAX_FRAME 1024）- ヘッダ（rpc-oe の metadata.h の PP_HEADER_SIZE 26）
 # これを超えると C 側が exit(1) でプロセスごと終了するので、送る前に Python で止める
-MAX_PAYLOAD = 1024 - 34
+MAX_PAYLOAD = 1024 - 26
 
 # C から呼ばれる関数の型
 #   接続のイベント       : void (*)(int event, nb__connection_t *conn)
@@ -48,7 +48,7 @@ CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_void_p)
 HANDLER = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int)
 CONTINUATION = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
 
-# 全サービスで共通のアプリ番号（UDP のポート番号に相当）。相手の区別は ID（MAC）で行う
+# 全サービスで共通のアプリ番号（UDP のポート番号に相当）。相手の区別は MAC で行う
 APP_ID = 8080
 
 # routes を渡さないときの表（前の版のテスト用スクリプトが使う2台分）
@@ -58,7 +58,7 @@ DEFAULT_ROUTES = {0xC0000201: "02:00:00:31:00:00", 0xC0000202: "02:00:00:32:00:0
 # ---- µBench 用：Pod の IP から ID と MAC を決める ----
 # 名前 → IP は Kubernetes（Headless Service の DNS）が答える。IP → ID → MAC はこの計算で決める。
 # 各 Pod の net1 の MAC も、initContainer（set_mac.py）が同じ計算で自分の IP から付ける。
-# runtime/routing.c も、表にない ID には同じ計算で MAC を返す。
+# NetBlocks（C）には、ID ではなく MAC そのもの（mac_host_id）を渡す。ID → MAC の変換は Python だけで行う。
 
 def ip_id(ip):
     """"10.1.251.178" → ID 0x0A01FBB2（IPv4 の4バイトを、そのまま32bitの数にする）。"""
@@ -71,18 +71,26 @@ def id_mac(global_id):
     return "02:00:" + ":".join(f"{(global_id >> shift) & 0xFF:02x}" for shift in (24, 16, 8, 0))
 
 
+def mac_host_id(mac):
+    """"02:00:0a:01:fb:b2" → NetBlocks に渡す相手の番号（64bit の数）。
+    MAC の6バイトを、届いたフレームの並びのまま little-endian で詰める。
+    生成コードは、この数をメモリの並びのままヘッダの宛先・送り元 MAC の欄に書き、
+    受信時も同じ形で読む。そのため、accept で読んだ送り元 MAC をそのまま相手の番号に使える。"""
+    return int.from_bytes(bytes.fromhex(mac.replace(":", "")), "little")
+
+
 class NetBlocks:
     def __init__(self, lib_path, interface, my_id, routes=None):
         """libnb.so を読み込み、NetBlocks を初期化する。
-        routes は {ID: "MAC"} の辞書（決まった MAC を使いたい相手だけ。ほかは ID から計算される）。"""
+        my_id と connect() の peer_id は ID（µBench では IP の4バイト）。C には MAC に直して渡す。
+        routes は {ID: "MAC"} の辞書（決まった MAC を使いたい相手だけ。ほかは id_mac で計算する）。"""
         self.lib = ctypes.CDLL(lib_path)
         lib = self.lib
 
         # 引数・戻り値の型（ポインタを 64bit のまま渡すため）
-        lib.nb__establish.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, CALLBACK]
+        lib.nb__establish.argtypes = [ctypes.c_uint64, ctypes.c_uint, ctypes.c_uint, CALLBACK]
         lib.nb__establish.restype = ctypes.c_void_p
         lib.nb__linux_runtime_init.argtypes = [ctypes.c_char_p]
-        lib.nb__add_route.argtypes = [ctypes.c_uint, ctypes.c_char_p]
         lib.nb__rpc_register.argtypes = [ctypes.c_uint, HANDLER]
         lib.nb__rpc_call_raw.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_int,
                                          ctypes.c_void_p, ctypes.c_void_p]
@@ -90,13 +98,12 @@ class NetBlocks:
         lib.nb__rpc_respond.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_int]
         lib.nb__rpc_respond_error.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int]
 
-        # 決まった MAC を使う相手を C 側（runtime/routing.c）に登録する
-        for global_id, mac in (routes or DEFAULT_ROUTES).items():
-            lib.nb__add_route(global_id, bytes.fromhex(mac.replace(":", "")))
+        # 決まった MAC を使う相手の表（host_id で使う）
+        self._routes = dict(routes or DEFAULT_ROUTES)
 
-        # 初期化: IF を開く → 自分の ID を設定 → プロトコルを初期化
+        # 初期化: IF を開く → 自分の MAC を設定 → プロトコルを初期化
         lib.nb__linux_runtime_init(interface.encode())
-        ctypes.c_uint.in_dll(lib, "nb__my_host_id").value = my_id
+        ctypes.c_uint64.in_dll(lib, "nb__my_host_id").value = self.host_id(my_id)
         lib.nb__net_init()
 
         # C から呼ばれる関数。捨てられないよう self に持っておく
@@ -139,10 +146,14 @@ class NetBlocks:
 
     # ---- 呼ぶ側 ----
 
+    def host_id(self, global_id):
+        """ID → NetBlocks に渡す番号（MAC）。表にあればその MAC、なければ id_mac で計算した MAC。"""
+        return mac_host_id(self._routes.get(global_id) or id_mac(global_id))
+
     def connect(self, peer_id, peer_app, my_app):
-        """相手との接続を作って返す。"""
+        """相手（ID）との接続を作って返す。"""
         with self._c_lock:
-            return self.lib.nb__establish(peer_id, peer_app, my_app, self._callback)
+            return self.lib.nb__establish(self.host_id(peer_id), peer_app, my_app, self._callback)
 
     def call(self, conn, data, timeout=10):
         """data を要求として送り、(成功したか, 返事の bytes) を返す。timeout 秒以内に届かなければ None。

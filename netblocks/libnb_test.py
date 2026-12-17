@@ -21,18 +21,18 @@ CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_void_p)
 cb = CALLBACK(callback_func)
 
 #　nb__establish などの argtypes / restype を設定する
-lib.nb__establish.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, CALLBACK]
+lib.nb__establish.argtypes = [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32, CALLBACK]
 lib.nb__establish.restype = ctypes.c_void_p
 lib.nb__send.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
 lib.nb__read.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
 
 # init
 lib.nb__linux_runtime_init(b"v0")
-# nb__my_host_id に自分のIDを入れる
-ctypes.c_uint.in_dll(lib, "nb__my_host_id").value = 0xc0000201
+# nb__my_host_id に自分の MAC（02:00:00:31:00:00 を little-endian で詰めた数）を入れる
+ctypes.c_uint64.in_dll(lib, "nb__my_host_id").value = int.from_bytes(bytes.fromhex("020000310000"), "little")
 lib.nb__net_init()
-# conn = nb__establish(相手のID, 相手のアプリ番号, 自分のアプリ番号, コールバック)
-conn = lib.nb__establish(0xc0000202, 8080, 8081, cb)
+# conn = nb__establish(相手の MAC, 相手のアプリ番号, 自分のアプリ番号, コールバック)
+conn = lib.nb__establish(int.from_bytes(bytes.fromhex("020000320000"), "little"), 8080, 8081, cb)
 
 # ready になったら nb__send で送る
 lib.nb__send(conn, b"hello", 5)

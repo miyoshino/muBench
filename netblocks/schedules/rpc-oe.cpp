@@ -12,8 +12,10 @@
  * udp-oe からの違い:
  *   - RPC モジュールを ON。信頼性は rpc_none（再送しない。時間切れは nb.py で扱う）。
  *     同じノードの macvlan 同士では、フレームが失われることはほぼない。
- *   - routing を ON。ヘッダに送り元・宛先の ID（32bit）が入る。
- *     知らない相手からの要求を受け付ける（accept）ときに、相手の ID が必要なため。
+ *   - routing は OFF（udp-oe と同じ）。相手は MAC だけで特定する。
+ *     知らない相手からの要求を受け付ける（accept）ときは、ヘッダの送り元 MAC を
+ *     そのまま相手の ID として nb__establish に渡す（ID は 64bit で、MAC がそのまま入る）。
+ *     同じ L2（macvlan、同じスイッチ）の中だけで使うので、IP に当たる層は要らない。
  *   - RPC モジュールの前提として、inorder は no_inorder、reliable は OFF（udp-oe と同じ）。
  */
 #include "common.h"
@@ -33,7 +35,7 @@ int main(int argc, char *argv[])
 
     /* ---- 各機能の設定 ---- */
     identifier_module::instance.configFlowIdentifier(identifier_module::flow_identifier_t::src_dst_identifier);
-    routing_module::instance.configEnableRouting();                    /* accept のため、ID をヘッダに載せる */
+    routing_module::instance.configDisableRouting();                   /* 相手は MAC で特定する（ID 欄は載せない） */
     inorder_module::instance.configInorderStrategy(inorder_module::no_inorder);
     reliable_module::instance.configDisableReliability();
     checksum_module::instance.configDisableChecksum();

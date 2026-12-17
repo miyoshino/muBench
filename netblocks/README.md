@@ -9,7 +9,7 @@
                └─ eth0（Kubernetes の普通のネットワーク）: 入口の HTTP、/metrics、kubectl exec
 ```
 
-更新：2026-12-12（ブランチ `feature/nb-rpc`、イメージ `mubench-nb:v6`）
+更新：2026-12-17（ブランチ `feature/nb-mac-only`、イメージ `mubench-nb:v7`。v6 との違いはヘッダから ID 8 B を除いたことだけ）
 
 ## ファイル
 
@@ -17,10 +17,10 @@
 |---|---|
 | `nb.py` | NetBlocks（libnb.so）を Python から使う包み。`call`（呼ぶ）と `start_serving`（呼ばれる） |
 | `set_mac.py` | initContainer で動く。自分の Pod の IP から MAC を計算し、net1 に付ける |
-| `runtime/` | libnb.so の C の部分。`linux_runtime.c`（Raw Socket で送受信）、`routing.c`（ID → MAC。表になければ計算） |
+| `runtime/` | libnb.so の C の部分。`linux_runtime.c`（Raw Socket で送受信） |
 | `schedules/` | プロトコルの設定。`rpc-oe.cpp`（今使うもの）、`udp-oe.cpp`（前の版）、`common.h`。PLDI アーティファクトが元（MIT） |
 | `Makefile` | `make` で `build/libnb.so` を作る（BuildIt → NetBlocks → 生成 → libnb.so）。既定は `rpc-oe` |
-| `Dockerfile` | イメージ（`mubench-nb:v6`）。NetBlocks 版・REST 版・gRPC 版とも、このイメージを使う |
+| `Dockerfile` | イメージ（`mubench-nb:v7`）。NetBlocks 版・REST 版・gRPC 版とも、このイメージを使う |
 | `k8s_gen.py` | サービス一覧から Kubernetes の YAML を作る（`nb.yaml`、`rest.yaml`、`grpc.yaml`） |
 | `check_exp.sh` | 測る前の確認（net1 の MAC と、トレース1件の応答） |
 | `run_exp.sh` | 1つの実験を測る（NetBlocks → REST → gRPC を片方ずつ） |
@@ -40,8 +40,9 @@ net-blocks（submodule、自分の fork）は **`feature/mubench-rpc`** ブラ�
 
 **NetBlocks-RPC（nb.py と RPC モジュール）**
 
-- ヘッダ（34 バイト）に、送り元・宛先の ID、要求の番号（`rpc_req_id`）、メソッドの番号、種類（要求 / 返事 / エラー）が入る。
-  中身は最大 990 B（1フレーム 1024 − 34）。超えると送らずにエラーにする。
+- ヘッダ（26 バイト = udp-oe の 22 B ＋ RPC の 4 B）に、要求の番号（`rpc_req_id`）、メソッドの番号、種類（要求 / 返事 / エラー）が入る。
+  相手は Ethernet の宛先・送り元 MAC で特定し、ID の欄（routing）は載せない（v6 までは ID 8 B を載せて 34 B だった）。
+  中身は最大 998 B（1フレーム 1024 − 26）。超えると送らずにエラーにする。
 - 返事は要求の番号で「待っている呼び出し」に渡される。返事の取り違えがなく、複数のスレッドが同時に `call` できる。
   時間切れで諦めた呼び出しへの、遅れて届いた返事は捨てられる。
 - 呼ばれる側は待ち受けの接続を持つので、前もって接続していない相手（作り直された呼び出し元など）からの要求も受け付ける。
@@ -55,7 +56,7 @@ net-blocks（submodule、自分の fork）は **`feature/mubench-rpc`** ブラ�
 
 - 名前 → Pod の IP：サービスごとの **Headless Service**（DNS が Pod の IP を直接返す）。
   各 Pod は起動時に、workmodel の全サービスを DNS で引いて接続する（`publishNotReadyAddresses` で、Ready 前から引ける）。
-- IP → ID → MAC：ID は IPv4 の4バイト、MAC は `02:00` ＋ ID の4バイト（nb.py の `ip_id` / `id_mac`、routing.c も同じ計算）。
+- IP → ID → MAC：ID は IPv4 の4バイト、MAC は `02:00` ＋ ID の4バイト（nb.py の `ip_id` / `id_mac`）。NetBlocks には MAC そのもの（`mac_host_id`、64bit）を渡し、ヘッダに ID の欄は載せない（routing OFF）。
 - 各 Pod の net1 の MAC は、initContainer（`set_mac.py`、`NET_ADMIN` はここだけ）が自分の IP から付ける。NAD は1つで、MAC を指定しない。
 - フレームは macvlan によって、宛先の MAC を持つ Pod にだけ届く（フラッディングに頼らない）。
 
@@ -75,8 +76,8 @@ net-blocks（submodule、自分の fork）は **`feature/mubench-rpc`** ブラ�
 ```bash
 make -C netblocks                                              # libnb.so（初回は数分）
 docker build -t mubench-rest:phase03-metrics-v1 ServiceCell    # 土台（µBench 本体）
-docker build -f netblocks/Dockerfile -t mubench-nb:v6 .
-docker save mubench-nb:v6 | sudo microk8s ctr image import -
+docker build -f netblocks/Dockerfile -t mubench-nb:v7 .
+docker save mubench-nb:v7 | sudo microk8s ctr image import -
 ```
 
 g++ 15（Ubuntu 26.04 など）でも通るよう、Makefile で `-include cstdint` を付けている（BuildIt 側の不備）。
@@ -149,5 +150,5 @@ bash netblocks/run_exp.sh exp3 <IP> 10000 $R each     # トレースごとに分
 | 自分を呼ぶトレース | 自分宛ての接続と、`call` の待ち中に要求を処理する仕組みが要る。REST・gRPC 版はスレッド数（`TN`）を増やす |
 | busy-poll | 待つときは眠る版（`poll()`）を別ブランチで作って比べる |
 | マルチノード | 今の評価は1ノード（macvlan の親が dummy）。複数ノードでは、親を物理 NIC にして nodeSelector を外す |
-| 大きいメッセージ | 990 B を超えるトレースは使えない（RPC モジュールに分割はない） |
+| 大きいメッセージ | 998 B を超えるトレースは使えない（RPC モジュールに分割はない） |
 | RPC の信頼性 | `rpc_none`（再送なし）。同じノードの macvlan 同士では、フレームはほぼ失われない |
